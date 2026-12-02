@@ -121,6 +121,15 @@ pub fn measure_icmp_stats_on_iface(iface: &str, target: &str, count: u32) -> Opt
     SystemNetworkProber.measure_icmp(target, count, None, Some(iface))
 }
 
+pub fn measure_icmp_stats_on_iface_with_mark(
+    iface: &str,
+    target: &str,
+    count: u32,
+    fwmark: Option<u32>,
+) -> Option<PingStats> {
+    SystemNetworkProber.measure_icmp(target, count, fwmark, Some(iface))
+}
+
 pub fn parse_ping_output(target: &str, stdout: &str) -> Option<PingStats> {
     let mut loss_pct = 0.0;
     for line in stdout.lines() {

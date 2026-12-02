@@ -195,7 +195,8 @@ export function solveAndStepLabels(
       const text = pin.pin.label || pin.pin.city;
       const bw = measureCached(state, text, cityFontSize, measureCityWidth) + padX * 2;
       const bh = lineHeight + padY * 2;
-      const offsetY = isPriority ? labelOffset + 2 : labelOffset;
+      // Only add clearance for the larger active beacon core; hovering an already-visible label must never shift it.
+      const offsetY = pin.key === activePinKey ? labelOffset + 2 : labelOffset;
       const box = fixedBoxForPin(pin, bw, bh, offsetY, false);
 
       if (!isPriority) {
@@ -264,7 +265,8 @@ export function solveAndStepLabels(
     const text = wantHoverPin.pin.label || wantHoverPin.pin.city;
     const bw = measureCached(state, text, cityFontSize, measureCityWidth) + padX * 2;
     const bh = lineHeight + padY * 2;
-    const box = fixedBoxForPin(wantHoverPin, bw, bh, labelOffset + 2, true);
+    const hoverOffsetY = wantHoverPin.key === activePinKey ? labelOffset + 2 : labelOffset;
+    const box = fixedBoxForPin(wantHoverPin, bw, bh, hoverOffsetY, true);
     solvedMap.set(wantHoverPin.key, {
       pin: wantHoverPin,
       box,

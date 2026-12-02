@@ -116,6 +116,25 @@ pub fn run_with_context(context: tauri::Context) {
                 }
             });
 
+            let auto_ctrl = controller.clone();
+            tauri::async_runtime::spawn(async move {
+                const RETRY_DELAYS_SECS: &[u64] = &[0, 2, 4, 8, 12, 20];
+                for (attempt, &delay) in RETRY_DELAYS_SECS.iter().enumerate() {
+                    if delay > 0 {
+                        tokio::time::sleep(Duration::from_secs(delay)).await;
+                    }
+                    match auto_ctrl.run_startup_auto_connect().await {
+                        Ok(_) => break,
+                        Err(err) => {
+                            eprintln!(
+                                "Startup auto-connect attempt {} failed ({err})",
+                                attempt + 1
+                            );
+                        }
+                    }
+                }
+            });
+
             if let Some(win) = app.get_webview_window("main") {
                 let win_clone = win.clone();
                 win.on_window_event(move |event| {

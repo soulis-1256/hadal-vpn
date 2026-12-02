@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use hadal_core::auth::{AuthResponse, RemoteCodeResponse, UserMe};
 use hadal_core::{
-    AppSettings, Cluster, Coordinates, DaemonRequest, DaemonResponse, DaemonStatus,
-    DesktopAppEntry, EndpointCandidate, GamingScanReport, RegisterPublicKeyResponse,
+    AppSettings, AutoConnectMode, Cluster, Coordinates, DaemonRequest, DaemonResponse,
+    DaemonStatus, DesktopAppEntry, EndpointCandidate, GamingScanReport, RegisterPublicKeyResponse,
     SplitAppStatus, SplitMode, TunnelState, UserLocation, BYPASS_SLICE, VPN_SLICE,
 };
 use hadal_gui_lib::backend::{
@@ -922,4 +922,50 @@ fn hyprland_layout_window_snapping_and_notifier_invariants() {
     assert_eq!(notifier.record_and_check(true, &game_st, false), None);
     assert_eq!(notifier.record_and_check(false, &game_st, false), None);
     assert!(notifier.record_and_check(true, &game_st, false).is_some());
+}
+
+#[tokio::test]
+async fn startup_auto_connect_respects_mode_auth_daemon_reachability_and_existing_state() {
+    let h = new_harness();
+
+    // 1. Disabled by default -> skips cleanly
+    assert!(!h.ctrl.run_startup_auto_connect().await.unwrap());
+    assert!(h.daemon.sent_requests.lock().unwrap().is_empty());
+
+    // 2. Enabled (LastServer) while logged out -> skips cleanly
+    h.settings_split.settings.lock().unwrap().auto_connect = AutoConnectMode::LastServer;
+    h.account.logged_in.store(false, Ordering::SeqCst);
+    assert!(!h.ctrl.run_startup_auto_connect().await.unwrap());
+    assert!(h.daemon.sent_requests.lock().unwrap().is_empty());
+
+    // 3. Logged in while daemon unreachable -> returns Err so startup loop retries
+    h.account.logged_in.store(true, Ordering::SeqCst);
+    h.daemon.unreachable.store(true, Ordering::SeqCst);
+    assert!(h.ctrl.run_startup_auto_connect().await.is_err());
+
+    // 4. Already Protected or KillswitchLocked -> skips without disrupting tunnel
+    h.daemon.unreachable.store(false, Ordering::SeqCst);
+    h.daemon.status.lock().unwrap().state = TunnelState::KillswitchLocked;
+    assert!(!h.ctrl.run_startup_auto_connect().await.unwrap());
+    h.daemon.status.lock().unwrap().state = TunnelState::Protected;
+    assert!(!h.ctrl.run_startup_auto_connect().await.unwrap());
+
+    // 5. Disconnected + LastServer -> connects to saved last_cluster_id
+    h.daemon.status.lock().unwrap().state = TunnelState::Disconnected;
+    h.settings_split.settings.lock().unwrap().last_cluster_id = Some("de-fra".into());
+    assert!(h.ctrl.run_startup_auto_connect().await.unwrap());
+    assert_eq!(h.daemon.status.lock().unwrap().state, TunnelState::Protected);
+    assert_eq!(
+        h.daemon.status.lock().unwrap().cluster_id.as_deref(),
+        Some("de-fra")
+    );
+
+    // 6. Disconnected + GamingBest -> runs gaming_quick_connect and connects to best endpoint
+    h.daemon.status.lock().unwrap().state = TunnelState::Disconnected;
+    h.settings_split.settings.lock().unwrap().auto_connect = AutoConnectMode::GamingBest;
+    *h.daemon.scan_report.lock().unwrap() = Some(sample_gaming_report());
+    assert!(h.ctrl.run_startup_auto_connect().await.unwrap());
+    let st = h.daemon.status.lock().unwrap().clone();
+    assert_eq!(st.state, TunnelState::Protected);
+    assert_eq!(st.endpoint.as_deref(), Some("156.146.33.77:51820"));
 }

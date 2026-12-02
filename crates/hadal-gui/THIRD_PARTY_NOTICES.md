@@ -41,6 +41,12 @@ buffers, fonts, and icon assets under the terms below.
   - Copyright: Lucide Contributors
   - License: ISC License
 
+## Country Flag SVG Icons (`MIT`)
+
+- **`country-flag-icons`** (`crates/hadal-gui/public/flags/*.svg`, 3x2 ISO 3166-1 alpha-2 set)
+  - Copyright: Copyright (c) 2020 @catamphetamine
+  - License: MIT License (full text in `crates/hadal-gui/public/flags/LICENSE`)
+
 ---
 
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;

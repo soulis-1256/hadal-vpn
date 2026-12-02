@@ -198,11 +198,13 @@ export function App(props: AppProps) {
               <Match when={store.topRoute().id === "gaming"}>
                 <GamingView
                   games={store.games()}
+                  clusters={store.clusters()}
                   favoriteGame={store.settings().favorite_game}
                   favoriteRegion={store.settings().favorite_game_region}
                   gameOnlyRouting={store.settings().game_only_routing}
-                  scanning={store.scanningGaming()}
-                  connectingBest={store.connectingGaming()}
+                  runMode={store.gamingRunMode()}
+                  connectingTarget={store.connectingBestTarget()}
+                  daemonStatus={store.daemon().status}
                   report={store.gamingReport()}
                   animClass={fullAnimClass()}
                   onBack={store.popRoute}
@@ -225,11 +227,13 @@ export function App(props: AppProps) {
                 <SettingsView
                   daemon={store.daemon()}
                   settings={store.settings()}
+                  games={store.games()}
                   userMe={store.userMe()}
                   animClass={fullAnimClass()}
                   onBack={store.popRoute}
                   onMinimize={store.hideWindow}
                   onOpenSplit={() => store.openRoute("settings/split")}
+                  onOpenGaming={() => store.openRoute("gaming")}
                   onOpenAbout={() => store.openRoute("settings/about")}
                   onUpdateSettings={(patch) => void store.updateSettings(patch)}
                   onToggleKillswitch={(enabled) => void store.toggleKillswitch(enabled)}

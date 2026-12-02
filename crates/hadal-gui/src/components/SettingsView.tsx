@@ -1,10 +1,11 @@
 import ChevronRight from "lucide-solid/icons/chevron-right";
 import SplitIcon from "lucide-solid/icons/git-branch";
 import Info from "lucide-solid/icons/info";
+import Zap from "lucide-solid/icons/zap";
 import { onCleanup, onMount, Show } from "solid-js";
 import pkg from "../../package.json";
 import { appsForSplitMode } from "../state/appStore";
-import type { AppSettings, DaemonEnvelope, UserMe } from "../types";
+import type { AppSettings, DaemonEnvelope, GameProfile, UserMe } from "../types";
 import { attachMiddleClickScroll, type MiddleClickScrollHandle } from "../utils/middleClickScroll";
 import { FullPageHeader } from "./FullPageHeader";
 import { Toggle } from "./Toggle";
@@ -12,11 +13,13 @@ import { Toggle } from "./Toggle";
 interface SettingsViewProps {
   daemon: DaemonEnvelope;
   settings: AppSettings;
+  games: GameProfile[];
   userMe: UserMe | null;
   animClass: string;
   onBack: () => void;
   onMinimize?: () => void;
   onOpenSplit: () => void;
+  onOpenGaming: () => void;
   onOpenAbout: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onToggleKillswitch: (enabled: boolean) => void;
@@ -41,6 +44,16 @@ export function SettingsView(props: SettingsViewProps) {
     const count = appsForSplitMode(st, st.mode).length;
     const label = st.mode === "bypass" ? "Bypass VPN" : "Route via VPN";
     return `${label} · ${count} ${count === 1 ? "app" : "apps"}`;
+  };
+
+  const gamingSummary = () => {
+    const game =
+      props.games.find((g) => g.id === props.settings.favorite_game) ?? props.games[0];
+    if (!game) return "Optimize route ping for games";
+    const region =
+      game.regions.find((r) => r.id === props.settings.favorite_game_region) ??
+      game.regions[0];
+    return region ? `${game.name} · ${region.label}` : game.name;
   };
 
   return (
@@ -104,7 +117,37 @@ export function SettingsView(props: SettingsViewProps) {
           </Show>
         </div>
 
-        <div class="sec-lbl">Applications</div>
+        <div class="sec-lbl">Startup</div>
+        <div class="menu-grp">
+          <Toggle
+            title="Connect on Startup"
+            description={
+              props.settings.auto_connect === "gaming_best"
+                ? "Run Gaming Boost automatically on login"
+                : "Auto-connect to your last server on login"
+            }
+            checked={props.settings.auto_connect !== "off"}
+            onChange={(enabled) =>
+              props.onUpdateSettings({
+                auto_connect: enabled ? "last_server" : "off",
+              })
+            }
+          />
+          <Show when={props.settings.auto_connect !== "off"}>
+            <Toggle
+              title="Use Gaming Boost"
+              description="Scan & connect fastest route for favorite game"
+              checked={props.settings.auto_connect === "gaming_best"}
+              onChange={(gaming) =>
+                props.onUpdateSettings({
+                  auto_connect: gaming ? "gaming_best" : "last_server",
+                })
+              }
+            />
+          </Show>
+        </div>
+
+        <div class="sec-lbl">Applications &amp; Gaming</div>
         <div class="menu-grp">
           <button
             type="button"
@@ -118,6 +161,24 @@ export function SettingsView(props: SettingsViewProps) {
             <div class="m">
               <b>Split Tunneling</b>
               <small>{splitSummary()}</small>
+            </div>
+            <span style={{ color: "var(--mute)", display: "inline-flex" }}>
+              <ChevronRight size={16} strokeWidth={2} />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="menu-row"
+            data-spot=""
+            onClick={props.onOpenGaming}
+          >
+            <div class="ico-wrap">
+              <Zap size={15} strokeWidth={2} />
+            </div>
+            <div class="m">
+              <b>Gaming Boost</b>
+              <small>{gamingSummary()}</small>
             </div>
             <span style={{ color: "var(--mute)", display: "inline-flex" }}>
               <ChevronRight size={16} strokeWidth={2} />

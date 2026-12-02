@@ -9,6 +9,7 @@ import type {
   DaemonStatus,
   EndpointCandidate,
   GameProfile,
+  GamingRunMode,
   GamingScanReport,
   RouteId,
   RouteKind,
@@ -35,6 +36,7 @@ const ROUTE_KIND: Record<RouteId, RouteKind> = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  auto_connect: "off",
   killswitch: true,
   ipv6_block: true,
   bypass_lan: true,
@@ -128,12 +130,21 @@ export function createAppStore(api: VpnApi) {
 
   const [tunnelBusy, setTunnelBusy] = createSignal(false);
   const [connectingClusterId, setConnectingClusterId] = createSignal<string | null>(null);
-  const [scanningGaming, setScanningGaming] = createSignal(false);
-  const [connectingGaming, setConnectingGaming] = createSignal(false);
+  const [gamingRunMode, setGamingRunMode] = createSignal<GamingRunMode>("idle");
+  const [connectingBestTarget, setConnectingBestTarget] = createSignal<EndpointCandidate | null>(
+    null,
+  );
   const [gamingReport, setGamingReport] = createSignal<GamingScanReport | null>(null);
   const [noticeError, setNoticeError] = createSignal<string | null>(null);
   const [hoveredClusterId, setHoveredClusterId] = createSignal<string | null>(null);
   const [focusRequest, setFocusRequest] = createSignal<FocusRequest | null>(null);
+
+  const scanningGaming = createMemo(
+    () => gamingRunMode() === "scan" || gamingRunMode() === "best_scanning",
+  );
+  const connectingGaming = createMemo(
+    () => gamingRunMode() === "best_scanning" || gamingRunMode() === "best_connecting",
+  );
 
   const topRoute = createMemo(() => routeStack()[routeStack().length - 1]);
   const badgeLabel = createMemo(() => badgeLabelFor(daemon()));
@@ -279,8 +290,13 @@ export function createAppStore(api: VpnApi) {
 
   async function connectCluster(
     clusterId: string,
-    opts?: { endpointOverride?: string; mtuOverride?: number; gameOnlyCidrs?: string[] },
-  ) {
+    opts?: {
+      endpointOverride?: string;
+      mtuOverride?: number;
+      gameOnlyCidrs?: string[];
+      stayOnRoute?: boolean;
+    },
+  ): Promise<boolean> {
     setNoticeError(null);
     setTunnelBusy(true);
     setConnectingClusterId(clusterId);
@@ -295,9 +311,13 @@ export function createAppStore(api: VpnApi) {
       applyConnectedStatus(status);
       setSettings((s) => ({ ...s, last_cluster_id: clusterId }));
       void refreshLocation();
-      popToHome();
+      if (!opts?.stayOnRoute) {
+        popToHome();
+      }
+      return true;
     } catch (e) {
       await reportTunnelError(e);
+      return false;
     } finally {
       setTunnelBusy(false);
       setConnectingClusterId(null);
@@ -355,13 +375,13 @@ export function createAppStore(api: VpnApi) {
 
   async function scanGaming(gameId: string, regionId: string, customHost: string | null) {
     setNoticeError(null);
-    setScanningGaming(true);
+    setGamingRunMode("scan");
     try {
       setGamingReport(await api.scanGaming(gameId, regionId, customHost));
     } catch (e) {
       setNoticeError(String(e));
     } finally {
-      setScanningGaming(false);
+      setGamingRunMode("idle");
     }
   }
 
@@ -372,22 +392,30 @@ export function createAppStore(api: VpnApi) {
     gameOnly: boolean,
   ) {
     setNoticeError(null);
-    setConnectingGaming(true);
+    setConnectingBestTarget(null);
+    setGamingRunMode("best_scanning");
     try {
-      const report = await api.connectGamingBest(gameId, regionId, customHost, gameOnly);
+      const report = await api.scanGaming(gameId, regionId, customHost);
       setGamingReport(report);
-      const bestCluster = report.candidates[0]?.cluster_id;
-      if (bestCluster) {
-        setSettings((s) => ({ ...s, last_cluster_id: bestCluster }));
-        focusCluster(bestCluster);
+      const best = report.candidates[0];
+      if (!best) {
+        setNoticeError("No reachable Surfshark gaming endpoints found");
+        return;
       }
-      await refreshDaemon();
-      void refreshLocation();
-      popToHome();
+
+      setConnectingBestTarget(best);
+      setGamingRunMode("best_connecting");
+      await connectCluster(best.cluster_id, {
+        endpointOverride: `${best.endpoint_ip}:51820`,
+        mtuOverride: report.recommended_mtu,
+        gameOnlyCidrs: gameOnly ? report.game_cidrs : [],
+        stayOnRoute: true,
+      });
     } catch (e) {
       await reportTunnelError(e);
     } finally {
-      setConnectingGaming(false);
+      setConnectingBestTarget(null);
+      setGamingRunMode("idle");
     }
   }
 
@@ -522,6 +550,8 @@ export function createAppStore(api: VpnApi) {
     appStatusesByMode,
     tunnelBusy,
     connectingClusterId,
+    gamingRunMode,
+    connectingBestTarget,
     scanningGaming,
     connectingGaming,
     gamingReport,

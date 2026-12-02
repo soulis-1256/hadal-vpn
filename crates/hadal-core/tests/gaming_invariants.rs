@@ -560,7 +560,8 @@ async fn gaming_tournament_two_pass_verification_and_fallback_invariants() {
         .iter()
         .all(|c| c.verified_tunnel_ms.is_none()));
 
-    // 3. When Protected, routes WAN probes via ProbeWanGaming and records active_tunnel_ping
+    // 3. When Protected, routes WAN probes via ProbeWanGaming, records active_tunnel_ping, AND
+    //    runs 2-pass VerifyGamingTunnels over the isolated probe tunnel
     let protected_daemon = ScriptedDaemon::new(
         DaemonStatus {
             state: TunnelState::Protected,
@@ -587,13 +588,27 @@ async fn gaming_tournament_two_pass_verification_and_fallback_invariants() {
                     }],
                 },
             )),
-            _ => unreachable!("VerifyGamingTunnels must NOT run while Protected"),
+            DaemonRequest::VerifyGamingTunnels { targets, .. } => {
+                let res = targets
+                    .iter()
+                    .map(|t| VerifiedTunnelResult {
+                        cluster_id: t.cluster_id.clone(),
+                        endpoint_ip: t.endpoint_ip.clone(),
+                        min_ms: 31.0,
+                        avg_ms: 32.1,
+                        mdev_ms: 0.3,
+                        loss_pct: 0.0,
+                    })
+                    .collect();
+                Ok(DaemonResponse::GamingTunnelsVerified(res))
+            }
+            other => unreachable!("Unexpected daemon request while Protected: {other:?}"),
         },
     );
     let prot_report = scan_gaming_with_deps(
         &protected_daemon,
-        doh,
-        prober,
+        doh.clone(),
+        prober.clone(),
         &FixedKeys,
         Some(&registrar),
         &clusters,
@@ -607,6 +622,55 @@ async fn gaming_tournament_two_pass_verification_and_fallback_invariants() {
     assert_eq!(prot_report.active_tunnel_label.as_deref(), Some("Vienna"));
     assert!(prot_report.active_tunnel_ping.is_some());
     assert_eq!(prot_report.recommended_mtu, 1412);
+    assert_eq!(prot_report.candidates[0].verified_tunnel_ms, Some(32.1));
+    assert_eq!(
+        protected_daemon
+            .sent()
+            .iter()
+            .filter(|r| matches!(r, DaemonRequest::VerifyGamingTunnels { .. }))
+            .count(),
+        2
+    );
+
+    // 4. When KillswitchLocked, routes WAN probes via ProbeWanGaming and does NOT run VerifyGamingTunnels
+    let locked_daemon = ScriptedDaemon::new(
+        DaemonStatus {
+            state: TunnelState::KillswitchLocked,
+            killswitch: true,
+            ..Default::default()
+        },
+        |req| match req {
+            DaemonRequest::ProbeWanGaming { .. } => Ok(DaemonResponse::WanGamingProbed(
+                hadal_core::WanGamingProbe {
+                    baseline_direct: None,
+                    wan_pmtu: 1492,
+                    game_cidrs: vec!["3.66.90.0/24".into()],
+                    endpoints: vec![hadal_core::EndpointProbeResult {
+                        domain: "de-fra.prod.surfshark.com".into(),
+                        endpoint_ip: "138.199.19.160".into(),
+                        min_ms: 18.0,
+                    }],
+                },
+            )),
+            _ => unreachable!("VerifyGamingTunnels must NOT run while KillswitchLocked"),
+        },
+    );
+    let locked_report = scan_gaming_with_deps(
+        &locked_daemon,
+        doh,
+        prober,
+        &FixedKeys,
+        Some(&registrar),
+        &clusters,
+        "fortnite",
+        "eu-de",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(locked_report.active_tunnel_ping.is_none());
+    assert!(locked_report.candidates[0].verified_tunnel_ms.is_none());
 
     // Direct probe_gaming_candidates_with smoke check
     let direct_rep = probe_gaming_candidates_with(

@@ -32,10 +32,6 @@
   transform: rotate(45deg);
 }
 
-.hdr-icon.minimize:hover svg {
-  transform: translateY(1px);
-}
-
 .icon-lg {
   width: 40px;
   height: 40px;
@@ -61,10 +57,6 @@
   transform: rotate(90deg);
 }
 
-.icon-lg.minimize:hover svg {
-  transform: translateY(1px);
-}
-
 .icon-lg svg {
   transition: transform 0.28s var(--spring);
 }
@@ -86,20 +78,46 @@
 
 .loc-card:hover {
   background: rgba(16, 24, 46, 0.97);
-  transform: translateY(-1px);
 }
 
-.cc-pill {
-  font: 600 11px var(--f-mono);
-  width: 36px;
-  height: 32px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  background: rgba(255, 255, 255, 0.075);
-  box-shadow: var(--rim);
+.flag-badge {
+  aspect-ratio: 3 / 2;
   flex: none;
-  text-transform: uppercase;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.42);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.flag-img {
+  object-fit: cover;
+  display: block;
+}
+
+.flag-fallback {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--mute);
+}
+
+.flag-sm {
+  width: 24px;
+  height: 16px;
+  border-radius: 3px;
+}
+
+.flag-md {
+  width: 30px;
+  height: 20px;
+  border-radius: 4px;
+}
+
+.flag-lg {
+  width: 36px;
+  height: 24px;
+  border-radius: 5px;
 }
 
 .loc-card .m {
@@ -132,12 +150,7 @@
 
 .loc-card .chev {
   color: var(--sc);
-  transition: transform 0.28s var(--spring);
   display: inline-flex;
-}
-
-.loc-card:hover .chev {
-  transform: translateY(-2px);
 }
 
 .split-actions {
@@ -167,7 +180,6 @@
 
 .boost-tile:hover:not(:disabled) {
   background: rgba(22, 36, 68, 0.92);
-  transform: translateY(-1px);
   box-shadow:
     inset 0 1px 0 rgba(62, 230, 208, 0.28),
     0 12px 28px -8px rgba(62, 230, 208, 0.25);
@@ -203,7 +215,6 @@
 
 .cta.connect:hover:not(:disabled) {
   filter: brightness(1.06);
-  transform: translateY(-1px);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 16px 34px -8px rgba(255, 181, 71, 0.78);
 }
 
@@ -242,7 +253,6 @@
 .device[data-state="protected"] .cta.connect:hover:not(:disabled),
 .device[data-state="locked"] .cta.connect:hover:not(:disabled) {
   filter: brightness(1.07);
-  transform: translateY(-1px);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 16px 34px -8px rgba(227, 52, 82, 0.78);
 }
 
@@ -715,7 +725,6 @@
 
 .btn-pri:hover:not(:disabled) {
   filter: brightness(1.06);
-  transform: translateY(-1px);
 }
 
 .btn-danger-soft {

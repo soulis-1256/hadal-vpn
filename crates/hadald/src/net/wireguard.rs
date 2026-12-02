@@ -28,6 +28,7 @@ pub struct WgPeerConfig {
     pub endpoint_port: u16,
     pub allowed_cidrs: Vec<String>,
     pub dns_ips: Vec<Ipv4Addr>,
+    pub fwmark: u32,
 }
 
 /// Abstraction over kernel WireGuard interface & peer lifecycle.
@@ -90,6 +91,7 @@ impl WireGuardBackend for KernelWireGuard {
             cfg.endpoint_port,
             &cfg.allowed_cidrs,
             &cfg.dns_ips,
+            cfg.fwmark,
         )
     }
 
@@ -199,6 +201,7 @@ pub async fn delete_wg_interface(handle: &Handle, iface: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn apply_wg_config(
     iface: &str,
     priv_key_b64: &str,
@@ -207,6 +210,7 @@ pub fn apply_wg_config(
     endpoint_port: u16,
     allowed_cidrs: &[String],
     dns_ips: &[Ipv4Addr],
+    fwmark: u32,
 ) -> Result<()> {
     let iface_name = InterfaceName::from_str(iface)
         .map_err(|e| HadalError::WireGuard(format!("Invalid interface name '{iface}': {e}")))?;
@@ -229,7 +233,7 @@ pub fn apply_wg_config(
 
     DeviceUpdate::new()
         .set_private_key(priv_key)
-        .set_fwmark(WG_FWMARK)
+        .set_fwmark(fwmark)
         .replace_peers()
         .add_peer(peer)
         .apply(&iface_name, Backend::Kernel)

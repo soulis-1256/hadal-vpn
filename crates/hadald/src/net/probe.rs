@@ -1,5 +1,5 @@
 use futures_util::future::BoxFuture;
-use hadal_core::{measure_icmp_stats_on_iface, PingStats};
+use hadal_core::{measure_icmp_stats_on_iface_with_mark, PingStats};
 
 /// Interface-bound ICMP prober abstraction for end-to-end gaming tunnel verification.
 pub trait TunnelProber: Send + Sync {
@@ -8,10 +8,11 @@ pub trait TunnelProber: Send + Sync {
         iface: &'a str,
         target_ip: &'a str,
         count: u32,
+        fwmark: Option<u32>,
     ) -> BoxFuture<'a, Option<PingStats>>;
 }
 
-/// Real ICMP prober executing `ping -I <iface>` on a blocking worker thread.
+/// Real ICMP prober executing `ping -I <iface> [-m <mark>]` on a blocking worker thread.
 pub struct SystemTunnelProber;
 
 impl TunnelProber for SystemTunnelProber {
@@ -20,12 +21,13 @@ impl TunnelProber for SystemTunnelProber {
         iface: &'a str,
         target_ip: &'a str,
         count: u32,
+        fwmark: Option<u32>,
     ) -> BoxFuture<'a, Option<PingStats>> {
         let iface = iface.to_string();
         let target_ip = target_ip.to_string();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                measure_icmp_stats_on_iface(&iface, &target_ip, count)
+                measure_icmp_stats_on_iface_with_mark(&iface, &target_ip, count, fwmark)
             })
             .await
             .ok()

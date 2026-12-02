@@ -6,13 +6,15 @@ import { App } from "../src/App";
 import { LocationsSheet } from "../src/components/LocationsSheet";
 import { buildTieredGlobeData } from "../src/globe/clusterPins";
 import { OrbitGlobe } from "../src/globe/OrbitGlobe";
-import type { Cluster } from "../src/types";
+import type { Cluster, DaemonStatus, GamingScanReport } from "../src/types";
 import { attachMiddleClickScroll } from "../src/utils/middleClickScroll";
 import {
   createFakeVpnApi,
+  makeDaemonStatus,
   makeEnvelope,
   makeSettings,
   SAMPLE_CLUSTERS,
+  SAMPLE_GAMING_REPORT,
 } from "./helpers/fakeApi";
 
 describe("Hadal VPN Spatial Atlas App & Views integration", () => {
@@ -89,6 +91,7 @@ describe("Hadal VPN Spatial Atlas App & Views integration", () => {
 
     // Wait for bootstrapAuthedData() clusters to populate dock card (lowest load = Vienna, Austria)
     await screen.findByText("Vienna, Austria");
+    expect(document.querySelector('img[src="/flags/AT.svg"]')).not.toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Select location" }));
 
     expect(screen.getByText("Exit Nodes")).toBeInTheDocument();
@@ -96,6 +99,7 @@ describe("Hadal VPN Spatial Atlas App & Views integration", () => {
     // Currently selected cluster's country (Austria) auto-expands on open and highlights Vienna
     const austriaHead = screen.getByRole("button", { name: /Austria/i });
     expect(austriaHead).toHaveAttribute("aria-expanded", "true");
+    expect(austriaHead).toHaveTextContent(/1 server · 9% load/i);
     await fireEvent.click(austriaHead);
     expect(austriaHead).toHaveAttribute("aria-expanded", "false");
 
@@ -149,10 +153,11 @@ describe("Hadal VPN Spatial Atlas App & Views integration", () => {
         "custom.match.gg",
       ),
     );
-    await screen.findByText(/Frankfurt, Germany/i);
+    await screen.findByText("Frankfurt");
     await screen.findByText(/12% loss/i);
+    expect(document.querySelector('img[src="/flags/DE.svg"]')).not.toBeNull();
 
-    await fireEvent.click(screen.getByRole("button", { name: /Frankfurt, Germany/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /#1.*Frankfurt/i }));
     await waitFor(() =>
       expect(fake.mocks.connectCluster).toHaveBeenCalledWith({
         clusterId: "de-fra",
@@ -162,6 +167,121 @@ describe("Hadal VPN Spatial Atlas App & Views integration", () => {
       }),
     );
     await screen.findByRole("button", { name: "Disconnect" });
+  });
+
+  it("shows scan animation during Gaming Connect Best, highlights #1 connected row, and lights Home Gaming button", async () => {
+    let resolveScan!: (report: GamingScanReport) => void;
+    let resolveConnect!: (status: DaemonStatus) => void;
+    const fake = createFakeVpnApi({ loggedIn: true });
+    fake.mocks.scanGaming.mockImplementationOnce(
+      () => new Promise<GamingScanReport>((res) => (resolveScan = res)),
+    );
+    fake.mocks.connectCluster.mockImplementationOnce(
+      () => new Promise<DaemonStatus>((res) => (resolveConnect = res)),
+    );
+
+    const { container } = render(() => <App api={fake.api} />);
+
+    await screen.findByRole("button", { name: "Gaming" });
+    await fireEvent.click(screen.getByRole("button", { name: "Gaming" }));
+
+    // Phase 1: Clicking Connect Best triggers visible scan bar + scanning copy
+    await fireEvent.click(screen.getByRole("button", { name: "Connect Best" }));
+    expect(container.querySelector(".scan-track .scan-bar")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Scanning…" })).toBeDisabled();
+    expect(screen.getByText(/Finding best route for Fortnite/i)).toBeInTheDocument();
+
+    // Phase 2: Scan resolves -> report renders and Connecting to #1 banner shows with progress bar
+    resolveScan(SAMPLE_GAMING_REPORT);
+    await screen.findByText(/Connecting to #1 Frankfurt/i);
+    expect(container.querySelector(".scan-track .scan-bar")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Connecting…" })).toBeDisabled();
+
+    // Phase 3: Tunnel connects -> highlights #1 row in place without a redundant banner or "verified" label
+    resolveConnect(
+      makeDaemonStatus({
+        state: "protected",
+        cluster_id: "de-fra",
+        domain: "de-fra.prod.surfshark.com",
+        endpoint: "138.199.19.160:51820",
+        location: "Frankfurt",
+        country: "Germany",
+        address: "10.14.0.2/32",
+        mtu: 1412,
+      }),
+    );
+    await waitFor(() => {
+      const activeCand = container.querySelector('.cand[data-active="true"]');
+      expect(activeCand).not.toBeNull();
+      expect(activeCand).toHaveTextContent("Connected");
+    });
+    expect(screen.queryByText(/Connected to #1 Best/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("verified")).not.toBeInTheDocument();
+    expect(screen.getByText("Without VPN")).toBeInTheDocument();
+    expect(screen.getByText("With VPN")).toBeInTheDocument();
+
+    // Returning to Globe shows clean Home dock with ping delta and no redundant #1 BEST pill
+    await fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.queryByText("#1 BEST")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Gaming" })).not.toHaveAttribute("title");
+    expect(screen.getByText(/25ms \(-15ms\)/i)).toBeInTheDocument();
+  });
+
+  it("opens Gaming Boost from Settings and returns cleanly to Settings on back", async () => {
+    const fake = createFakeVpnApi({ loggedIn: true });
+    render(() => <App api={fake.api} />);
+
+    await screen.findByRole("button", { name: "Settings" });
+    await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    const gamingRow = await screen.findByRole("button", { name: /Gaming Boost/i });
+    expect(gamingRow).toHaveTextContent(/Fortnite/i);
+    await fireEvent.click(gamingRow);
+
+    await screen.findByRole("button", { name: "Connect Best" });
+    await fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByText("Control & Account");
+  });
+
+  it("toggles Connect on Startup and Use Gaming Boost modes in SettingsView", async () => {
+    const fake = createFakeVpnApi({ loggedIn: true });
+    render(() => <App api={fake.api} />);
+
+    await screen.findByRole("button", { name: "Settings" });
+    await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    const startupSwitch = await screen.findByRole("switch", { name: "Connect on Startup" });
+    expect(startupSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByRole("switch", { name: "Use Gaming Boost" })).not.toBeInTheDocument();
+
+    // Enabling Connect on Startup defaults to last_server and reveals Gaming Boost sub-toggle
+    await fireEvent.click(startupSwitch);
+    await waitFor(() =>
+      expect(fake.mocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ auto_connect: "last_server" }),
+      ),
+    );
+    const gamingStartupSwitch = await screen.findByRole("switch", { name: "Use Gaming Boost" });
+    expect(gamingStartupSwitch).toHaveAttribute("aria-checked", "false");
+
+    // Enabling Use Gaming Boost switches to gaming_best
+    await fireEvent.click(gamingStartupSwitch);
+    await waitFor(() =>
+      expect(fake.mocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ auto_connect: "gaming_best" }),
+      ),
+    );
+
+    // Turning off Connect on Startup saves off and hides sub-toggle
+    await fireEvent.click(startupSwitch);
+    await waitFor(() =>
+      expect(fake.mocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ auto_connect: "off" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("switch", { name: "Use Gaming Boost" })).not.toBeInTheDocument(),
+    );
   });
 
   it("navigates Settings -> Split Tunneling -> Add Application, handles Killswitch rollback, and signs out", async () => {
@@ -221,7 +341,7 @@ describe("Hadal VPN Spatial Atlas App & Views integration", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await screen.findByText("tester@example.com");
     await fireEvent.click(screen.getByRole("button", { name: /About & Licenses/i }));
-    await screen.findByText("Hadal VPN v0.2.1");
+    await screen.findByText("Hadal VPN v0.3.0");
     expect(screen.getByText("GPL-3.0-or-later")).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "View GNU GPL-3.0 License" }));
     expect(fake.mocks.openExternal).toHaveBeenCalledWith(

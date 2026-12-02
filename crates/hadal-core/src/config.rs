@@ -34,9 +34,19 @@ pub fn daemon_socket_path() -> PathBuf {
     PathBuf::from(DEFAULT_SOCKET_PATH)
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoConnectMode {
+    #[default]
+    Off,
+    LastServer,
+    GamingBest,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AppSettings {
+    pub auto_connect: AutoConnectMode,
     pub killswitch: bool,
     pub ipv6_block: bool,
     pub bypass_lan: bool,
@@ -52,6 +62,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            auto_connect: AutoConnectMode::Off,
             killswitch: true,
             ipv6_block: true,
             bypass_lan: true,

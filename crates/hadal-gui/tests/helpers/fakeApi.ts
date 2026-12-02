@@ -16,6 +16,7 @@ import type {
 
 export function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
   return {
+    auto_connect: "off",
     killswitch: true,
     ipv6_block: true,
     bypass_lan: true,
@@ -322,23 +323,26 @@ export function createFakeVpnApi(
     getServers: vi.fn<VpnApi["getServers"]>(async () => opts.clusters ?? SAMPLE_CLUSTERS),
     getUserLocation: vi.fn<VpnApi["getUserLocation"]>(async () => opts.location ?? SAMPLE_LOCATION),
     getDaemonStatus: vi.fn<VpnApi["getDaemonStatus"]>(async () => currentEnv),
-    connectCluster: vi.fn<VpnApi["connectCluster"]>(async ({ clusterId }) => {
-      const cluster = (opts.clusters ?? SAMPLE_CLUSTERS).find((c) => c.id === clusterId);
-      currentEnv = makeEnvelope({
-        state: "protected",
-        cluster_id: clusterId,
-        domain: cluster?.connectionName ?? null,
-        endpoint: "138.199.19.160:51820",
-        location: cluster?.location ?? "Frankfurt",
-        country: cluster?.country ?? "Germany",
-        address: "10.14.0.2/32",
-        mtu: 1412,
-        rx_bytes: 2048,
-        tx_bytes: 1024,
-        last_handshake_epoch: Math.floor(Date.now() / 1000) - 5,
-      });
-      return currentEnv.status;
-    }),
+    connectCluster: vi.fn<VpnApi["connectCluster"]>(
+      async ({ clusterId, endpointOverride, mtuOverride, gameOnlyCidrs }) => {
+        const cluster = (opts.clusters ?? SAMPLE_CLUSTERS).find((c) => c.id === clusterId);
+        currentEnv = makeEnvelope({
+          state: "protected",
+          cluster_id: clusterId,
+          domain: cluster?.connectionName ?? null,
+          endpoint: endpointOverride ?? "138.199.19.160:51820",
+          location: cluster?.location ?? "Frankfurt",
+          country: cluster?.country ?? "Germany",
+          address: "10.14.0.2/32",
+          mtu: mtuOverride ?? 1412,
+          game_only_cidrs: gameOnlyCidrs ?? [],
+          rx_bytes: 2048,
+          tx_bytes: 1024,
+          last_handshake_epoch: Math.floor(Date.now() / 1000) - 5,
+        });
+        return currentEnv.status;
+      },
+    ),
     disconnectTunnel: vi.fn<VpnApi["disconnectTunnel"]>(async (keepKillswitch = false) => {
       currentEnv = makeEnvelope({
         state: keepKillswitch ? "killswitch_locked" : "disconnected",

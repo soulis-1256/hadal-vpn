@@ -13,10 +13,10 @@ pub use doh::{
 };
 pub use probe::{
     discover_wan_pmtu, discover_wan_pmtu_with_mark, discover_wan_pmtu_with_prober,
-    measure_icmp_stats, measure_icmp_stats_on_iface, measure_icmp_stats_with_mark,
-    parse_ping_output, pick_fastest_ipv4_with_mark, pick_fastest_ipv4_with_prober,
-    probe_gaming_candidates, probe_gaming_candidates_with, resolve_game_cidrs,
-    resolve_game_cidrs_with_prober, SystemNetworkProber,
+    measure_icmp_stats, measure_icmp_stats_on_iface, measure_icmp_stats_on_iface_with_mark,
+    measure_icmp_stats_with_mark, parse_ping_output, pick_fastest_ipv4_with_mark,
+    pick_fastest_ipv4_with_prober, probe_gaming_candidates, probe_gaming_candidates_with,
+    resolve_game_cidrs, resolve_game_cidrs_with_prober, SystemNetworkProber,
 };
 pub use selection::{
     finalize_gaming_candidates, pick_diverse_verify_targets, select_candidate_clusters,
@@ -71,6 +71,26 @@ rtt min/avg/max/mdev = 38.895/39.552/40.119/0.400 ms
         assert_eq!(
             find_game_region("fortnite", "eu-de").unwrap().ping_host,
             "ping-de.ds.on.epicgames.com"
+        );
+        assert_eq!(
+            find_game_region("fortnite", "eu-de-gcp").unwrap().ping_host,
+            "storage.europe-west3.rep.googleapis.com"
+        );
+        assert_eq!(
+            find_game_region("fortnite", "eu-fr-gcp").unwrap().ping_host,
+            "storage.europe-west9.rep.googleapis.com"
+        );
+        assert_eq!(
+            find_game_region("fortnite", "eu-gb-gcp").unwrap().ping_host,
+            "storage.europe-west2.rep.googleapis.com"
+        );
+        assert_eq!(
+            find_game_region("fortnite", "eu-be-gcp").unwrap().ping_host,
+            "storage.europe-west1.rep.googleapis.com"
+        );
+        assert_eq!(
+            find_game_region("fortnite", "eu-it-gcp").unwrap().ping_host,
+            "storage.europe-west8.rep.googleapis.com"
         );
         assert_eq!(
             find_game_region("apex", "eu-central-1").unwrap().ping_host,

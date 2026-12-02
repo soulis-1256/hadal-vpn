@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -5,10 +6,17 @@ use std::process::{Command, Stdio};
 
 use hadal_core::{Result, HadalError, SplitMode};
 
-use super::routing::{BYPASS_FWMARK, CONTROL_FWMARK, ONLY_VPN_FWMARK};
+use super::routing::{BYPASS_FWMARK, CONTROL_FWMARK, ONLY_VPN_FWMARK, PROBE_INNER_FWMARK};
 use super::wireguard::WG_FWMARK;
 
 pub const NFT_TABLE_NAME: &str = "hadal_vpn";
+
+/// Scoped temporary allowlist for an in-flight `hadal-probe` gaming verification sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeFirewallSpec {
+    pub probe_iface: String,
+    pub endpoints: Vec<(Ipv4Addr, u16)>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirewallSpec {
@@ -22,6 +30,7 @@ pub struct FirewallSpec {
     pub split_cgroup_paths: Vec<String>,
     pub game_only_cidrs: Vec<String>,
     pub tunnel_active: bool,
+    pub probe: Option<ProbeFirewallSpec>,
 }
 
 /// Abstraction over nftables killswitch, IPv6/DNS leak lock, and split-tunnel marking.
@@ -53,9 +62,10 @@ fn split_fwmark(mode: SplitMode) -> Option<u32> {
 
 pub fn apply_firewall(spec: &FirewallSpec) -> Result<()> {
     let valid_cgroups = existing_cgroups(&spec.split_cgroup_paths);
-    let needs_mangle = spec.tunnel_active
-        && (spec.endpoint_ip.is_some()
-            || (spec.split_mode != SplitMode::Off && !valid_cgroups.is_empty()));
+    let needs_mangle = spec.probe.is_some()
+        || (spec.tunnel_active
+            && (spec.endpoint_ip.is_some()
+                || (spec.split_mode != SplitMode::Off && !valid_cgroups.is_empty())));
     let needs_filter = spec.killswitch || (spec.tunnel_active && spec.ipv6_block);
 
     if !needs_mangle && !needs_filter {
@@ -64,6 +74,36 @@ pub fn apply_firewall(spec: &FirewallSpec) -> Result<()> {
 
     let script = render_nftables_script_with_cgroups(spec, &valid_cgroups);
     run_nft_stdin(&script, false)
+}
+
+fn group_probe_endpoints(
+    probe: &ProbeFirewallSpec,
+    active_peer: Option<(Ipv4Addr, u16)>,
+) -> BTreeMap<u16, Vec<Ipv4Addr>> {
+    let mut by_port: BTreeMap<u16, Vec<Ipv4Addr>> = BTreeMap::new();
+    for &(ip, port) in &probe.endpoints {
+        if active_peer == Some((ip, port)) {
+            continue;
+        }
+        let ips = by_port.entry(port).or_default();
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    by_port
+}
+
+fn format_ipv4_match(ips: &[Ipv4Addr]) -> String {
+    if ips.len() == 1 {
+        ips[0].to_string()
+    } else {
+        let joined = ips
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{{ {joined} }}")
+    }
 }
 
 pub fn clear_firewall() -> Result<()> {
@@ -94,15 +134,31 @@ pub fn render_nftables_script_with_cgroups(spec: &FirewallSpec, valid_cgroups: &
     let has_split_mangle =
         spec.tunnel_active && split_mark.is_some() && !normalized_cgroups.is_empty();
 
-    // 1. Mangle prerouting chain (runs before rp_filter so returning WG & split-tunnel packets validate cleanly)
-    if spec.tunnel_active && (spec.endpoint_ip.is_some() || has_split_mangle) {
+    // 1. Mangle prerouting chain (runs before rp_filter so returning WG, probe & split-tunnel packets validate cleanly)
+    let active_peer = spec.endpoint_ip.map(|ip| (ip, spec.endpoint_port));
+    if spec.probe.is_some() || (spec.tunnel_active && (spec.endpoint_ip.is_some() || has_split_mangle))
+    {
         out.push_str("  chain mangle_in {\n");
         out.push_str("    type filter hook prerouting priority mangle; policy accept;\n");
-        if let Some(peer_ip) = spec.endpoint_ip {
+        if spec.tunnel_active {
+            if let Some(peer_ip) = spec.endpoint_ip {
+                out.push_str(&format!(
+                    "    ip saddr {peer_ip} udp sport {} meta mark set 0x{WG_FWMARK:x}\n",
+                    spec.endpoint_port
+                ));
+            }
+        }
+        if let Some(probe) = &spec.probe {
             out.push_str(&format!(
-                "    ip saddr {peer_ip} udp sport {} meta mark set 0x{WG_FWMARK:x}\n",
-                spec.endpoint_port
+                "    iifname \"{}\" meta mark set 0x{PROBE_INNER_FWMARK:x}\n",
+                probe.probe_iface
             ));
+            for (port, ips) in group_probe_endpoints(probe, active_peer) {
+                let matcher = format_ipv4_match(&ips);
+                out.push_str(&format!(
+                    "    ip saddr {matcher} udp sport {port} meta mark set 0x{CONTROL_FWMARK:x}\n"
+                ));
+            }
         }
         if has_split_mangle {
             if let Some(mark) = split_mark {
@@ -175,7 +231,7 @@ pub fn render_nftables_script_with_cgroups(spec: &FirewallSpec, valid_cgroups: &
         }
 
         // Allow hadald's own CAP_NET_ADMIN-marked control-plane sockets (DoH/API HTTPS :443 + WAN RTT/PMTU ICMP)
-        // so reconnects and Gaming Mode WAN baselines work cleanly in both KillswitchLocked and Protected states.
+        // and scoped gaming probe handshakes/ICMP so reconnects & live per-server probes work under killswitch.
         if spec.killswitch {
             out.push_str(&format!(
                 "    meta mark 0x{CONTROL_FWMARK:x} meta nfproto ipv4 tcp dport 443 accept\n"
@@ -183,6 +239,18 @@ pub fn render_nftables_script_with_cgroups(spec: &FirewallSpec, valid_cgroups: &
             out.push_str(&format!(
                 "    meta mark 0x{CONTROL_FWMARK:x} meta nfproto ipv4 ip protocol icmp accept\n"
             ));
+            if let Some(probe) = &spec.probe {
+                out.push_str(&format!(
+                    "    oifname \"{}\" meta mark 0x{PROBE_INNER_FWMARK:x} meta nfproto ipv4 ip protocol icmp accept\n",
+                    probe.probe_iface
+                ));
+                for (port, ips) in group_probe_endpoints(probe, active_peer) {
+                    let matcher = format_ipv4_match(&ips);
+                    out.push_str(&format!(
+                        "    meta mark 0x{CONTROL_FWMARK:x} ip daddr {matcher} udp dport {port} accept\n"
+                    ));
+                }
+            }
         }
 
         // Allow tunneled traffic through WireGuard interface
@@ -293,6 +361,7 @@ mod tests {
             split_cgroup_paths: vec![],
             game_only_cidrs: vec![],
             tunnel_active: true,
+            probe: None,
         };
         let script = render_nftables_script_with_cgroups(&spec, &[]);
         assert!(script.contains("policy drop"));
@@ -332,6 +401,7 @@ mod tests {
             split_cgroup_paths: cg.clone(),
             game_only_cidrs: vec![],
             tunnel_active: true,
+            probe: None,
         };
         let bypass_script = render_nftables_script_with_cgroups(&bypass_spec, &cg);
         assert!(bypass_script.contains("socket cgroupv2 level 4"));
@@ -368,11 +438,50 @@ mod tests {
             split_cgroup_paths: vec![],
             game_only_cidrs: vec!["3.66.0.0/16".into(), "18.194.0.0/15".into()],
             tunnel_active: true,
+            probe: None,
         };
         let game_script = render_nftables_script_with_cgroups(&game_spec, &[]);
         assert!(game_script.contains("chain mangle_in"));
         assert!(game_script.contains("ip daddr { 3.66.0.0/16, 18.194.0.0/15 } counter drop"));
         validate_in_user_netns(&game_script);
+    }
+
+    #[test]
+    fn renders_and_validates_connected_probe_allowlist_in_user_netns() {
+        let probe_spec = FirewallSpec {
+            wg_iface: "hadal-wg".into(),
+            endpoint_ip: Some(Ipv4Addr::new(188, 95, 65, 98)),
+            endpoint_port: 51820,
+            killswitch: true,
+            ipv6_block: true,
+            bypass_lan: true,
+            split_mode: SplitMode::Off,
+            split_cgroup_paths: vec![],
+            game_only_cidrs: vec![],
+            tunnel_active: true,
+            probe: Some(ProbeFirewallSpec {
+                probe_iface: "hadal-probe".into(),
+                endpoints: vec![
+                    (Ipv4Addr::new(188, 95, 65, 98), 51820), // active peer must be excluded
+                    (Ipv4Addr::new(156, 146, 33, 67), 51820),
+                    (Ipv4Addr::new(91, 239, 130, 202), 51820),
+                ],
+            }),
+        };
+        let script = render_nftables_script_with_cgroups(&probe_spec, &[]);
+        assert!(script.contains(&format!(
+            "iifname \"hadal-probe\" meta mark set 0x{PROBE_INNER_FWMARK:x}"
+        )));
+        assert!(script.contains(&format!(
+            "ip saddr {{ 156.146.33.67, 91.239.130.202 }} udp sport 51820 meta mark set 0x{CONTROL_FWMARK:x}"
+        )));
+        assert!(script.contains(&format!(
+            "oifname \"hadal-probe\" meta mark 0x{PROBE_INNER_FWMARK:x} meta nfproto ipv4 ip protocol icmp accept"
+        )));
+        assert!(script.contains(&format!(
+            "meta mark 0x{CONTROL_FWMARK:x} ip daddr {{ 156.146.33.67, 91.239.130.202 }} udp dport 51820 accept"
+        )));
+        validate_in_user_netns(&script);
     }
 
     fn validate_in_user_netns(script: &str) {

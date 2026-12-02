@@ -107,6 +107,7 @@ def main():
 
     tmpdir = Path(tempfile.mkdtemp(prefix="hadal-netns-"))
     srv_priv, srv_pub = generate_wg_keypair()
+    srv2_priv, srv2_pub = generate_wg_keypair()
     cli_priv, cli_pub = generate_wg_keypair()
 
     srv_proc = None
@@ -132,9 +133,10 @@ run(["ip", "link", "set", "lo", "up"])
 run(["ip", "addr", "add", "198.51.100.1/32", "dev", "lo"])
 run(["ip", "link", "set", "veth-srv", "up"])
 run(["ip", "addr", "add", "192.0.2.1/24", "dev", "veth-srv"])
+run(["ip", "addr", "add", "192.0.2.10/24", "dev", "veth-srv"])
 run(["ip", "-6", "addr", "add", "fd00:dead::1/64", "dev", "veth-srv"])
 
-# Create kernel WireGuard server interface via helper binary
+# Create primary and secondary kernel WireGuard server interfaces via helper binary
 run([
     {json.dumps(str(wg_helper_bin))},
     "--iface", "wg-srv",
@@ -145,6 +147,36 @@ run([
     "--allowed-ips", "10.99.0.2/32",
 ])
 run(["ip", "route", "replace", "10.99.0.2/32", "dev", "wg-srv"])
+
+run([
+    {json.dumps(str(wg_helper_bin))},
+    "--iface", "wg-srv2",
+    "--address", "10.99.1.1/24",
+    "--listen-port", "51821",
+    "--priv-key", {json.dumps(srv2_priv)},
+    "--peer-pub-key", {json.dumps(cli_pub)},
+    "--allowed-ips", "10.99.0.2/32",
+])
+run(["ip", "route", "replace", "10.99.0.2/32", "dev", "wg-srv2", "table", "202"])
+run(["ip", "rule", "add", "fwmark", "0x2", "lookup", "202", "pref", "100"])
+Path("/proc/sys/net/ipv4/conf/all/src_valid_mark").write_text("1\\n")
+subprocess.run(
+    ["nft", "-f", "-"],
+    input=(
+        "table inet srv_probe_rt {{\\n"
+        "  chain pre {{\\n"
+        "    type filter hook prerouting priority mangle; policy accept;\\n"
+        "    iifname \\"wg-srv2\\" meta mark set 0x2 ct mark set 0x2\\n"
+        "  }}\\n"
+        "  chain out {{\\n"
+        "    type route hook output priority mangle; policy accept;\\n"
+        "    ct mark 0x2 meta mark set 0x2\\n"
+        "  }}\\n"
+        "}}\\n"
+    ),
+    text=True,
+    check=True,
+)
 
 # Echo HTTP server on 198.51.100.1:8080 returning client source IP!
 class EchoHandler(http.server.BaseHTTPRequestHandler):
@@ -188,7 +220,7 @@ threading.Thread(target=dns_loop, daemon=True).start()
 raw = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(3))
 raw.bind(("veth-srv", 0))
 raw.settimeout(0.1)
-events = {{"non_wg_v4": [], "rogue_dns": [], "ipv6_leaks": [], "wg_udp": 0, "bypass_http": 0}}
+events = {{"non_wg_v4": [], "rogue_dns": [], "ipv6_leaks": [], "wg_udp": 0, "probe_wg_udp": 0, "bypass_http": 0}}
 lock = threading.Lock()
 
 def sniff_loop():
@@ -215,6 +247,8 @@ def sniff_loop():
             with lock:
                 if proto == 17 and dport == 51820 and dst == "192.0.2.1":
                     events["wg_udp"] += 1
+                elif proto == 17 and dport == 51821 and dst == "192.0.2.10":
+                    events["probe_wg_udp"] += 1
                 elif dport in (53, 853) or sport in (53, 853):
                     events["rogue_dns"].append((proto, src, dst, dport))
                 elif proto == 6 and dport == 8080 and dst == "198.51.100.1":
@@ -272,6 +306,9 @@ subprocess.run(["ip", "addr", "add", "192.0.2.2/24", "dev", "veth-cli"], check=T
 subprocess.run(["ip", "route", "add", "default", "via", "192.0.2.1", "dev", "veth-cli"], check=True)
 subprocess.run(["ip", "-6", "addr", "add", "fd00:dead::2/64", "dev", "veth-cli"], check=True)
 subprocess.run(["ip", "-6", "route", "add", "default", "via", "fd00:dead::1", "dev", "veth-cli"], check=True)
+Path("/proc/sys/net/ipv4/conf/all/rp_filter").write_text("1\\n")
+Path("/proc/sys/net/ipv4/conf/default/rp_filter").write_text("1\\n")
+Path("/proc/sys/net/ipv4/conf/veth-cli/rp_filter").write_text("1\\n")
 
 # Isolate /etc/resolv.conf and /etc/nsswitch.conf (bypass host nss-resolve) inside this mount namespace only!
 target_resolv = os.path.realpath("/etc/resolv.conf")
@@ -340,7 +377,7 @@ while not Path({json.dumps(str(cli_done))}).exists():
             )
 
         # TEST 1: Connect via real hadald + verify traffic routes through VPN with 0 non-WG leaks
-        print("[1/6] Connecting hadald with killswitch + IPv6 block + cgroupv2 bypass...")
+        print("[1/7] Connecting hadald with killswitch + IPv6 block + cgroupv2 bypass...")
         connect_req = {
             "op": "connect",
             "data": {
@@ -386,7 +423,7 @@ while not Path({json.dumps(str(cli_done))}).exists():
         print(f"      PASS: Handshake verified (rx={st['rx_bytes']}B, tx={st['tx_bytes']}B)")
 
         # TEST 2: DNS Leak Check (tunneled DNS succeeds; direct ISP DNS 192.0.2.1:53 & :853 blocked!)
-        print("[2/6] Testing DNS leak lock...")
+        print("[2/7] Testing DNS leak lock...")
         r_dns_ok = ns_exec("import socket; print(socket.gethostbyname('vpn.hadal.test'))")
         assert r_dns_ok.returncode == 0 and r_dns_ok.stdout.strip() == "198.51.100.1", f"Tunneled DNS failed: {r_dns_ok.stderr} {r_dns_ok.stdout}"
         r_dns_leak = ns_exec("""
@@ -405,7 +442,7 @@ except Exception as e:
         print(f"      PASS: Tunneled DNS resolved 198.51.100.1; rogue ISP UDP/53 {r_dns_leak.stdout.strip()}")
 
         # TEST 3: IPv6 Leak Check (attempt IPv6 TCP & UDP to fd00:dead::1 -> must fail/block)
-        print("[3/6] Testing IPv6 leak lock...")
+        print("[3/7] Testing IPv6 leak lock...")
         r_v6 = ns_exec("""
 import socket
 s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
@@ -419,7 +456,7 @@ except Exception as e:
         print(f"      PASS: {r_v6.stdout.strip()}")
 
         # TEST 4: cgroupv2 L3 Split Tunnel Bypass Check
-        print("[4/6] Testing cgroupv2 L3 split-tunnel bypass...")
+        print("[4/7] Testing cgroupv2 L3 split-tunnel bypass...")
         r_split = subprocess.run(
             [
                 "nsenter", "-t", str(cli_proc.pid), "-m", "-n",
@@ -440,7 +477,7 @@ print(urllib.request.urlopen('http://198.51.100.1:8080', timeout=3).read().decod
         print(f"      PASS: Bypassed cgroup process exited directly via {r_split.stdout.strip()}")
 
         # TEST 5: Already-running process holding pre-existing keep-alive VPN connection & UNCONN UDP/UDP6 QUIC sockets
-        print("[5/6] Testing live running-process cgroup move + ResetAppSockets handoff...")
+        print("[5/7] Testing live running-process cgroup move + ResetAppSockets handoff...")
         pre_sock_code = f"""
 import http.client, os, socket, sys
 c = http.client.HTTPConnection('198.51.100.1', 8080, timeout=3)
@@ -520,8 +557,52 @@ print('AFTER:' + r2 + ':' + ','.join(udp_aborted), flush=True)
         assert r_still_vpn.stdout.strip() == "SRC=10.99.0.2", f"Unmoved traffic broke: {r_still_vpn.stdout} {r_still_vpn.stderr}"
         print(f"      PASS: Running PID shifted {first_line} -> {second_line}; default VPN traffic stayed intact")
 
-        # TEST 6: Killswitch Collapse Check (abruptly delete hadal-wg; verify traffic is blocked!)
-        print("[6/6] Testing killswitch under abrupt tunnel collapse...")
+        # TEST 6: Connected Per-Server Gaming Verification (hadal-probe isolated on table 51840 while Protected + killswitch + rp_filter=1)
+        print("[6/7] Testing live connected VerifyGamingTunnels across active & secondary WG servers...")
+        verify_resp = ipc_call(sock_path, {
+            "op": "verify_gaming_tunnels",
+            "data": {
+                "target_ip": "198.51.100.1",
+                "priv_key": cli_priv,
+                "address": "10.99.0.2/16",
+                "mtu": 1412,
+                "targets": [
+                    {
+                        "cluster_id": "active-srv",
+                        "endpoint_ip": "192.0.2.1",
+                        "endpoint_port": 51820,
+                        "pub_key": srv_pub,
+                    },
+                    {
+                        "cluster_id": "probe-srv2",
+                        "endpoint_ip": "192.0.2.10",
+                        "endpoint_port": 51821,
+                        "pub_key": srv2_pub,
+                    },
+                ],
+                "samples": 3,
+            },
+        })
+        assert verify_resp["status"] == "gaming_tunnels_verified", verify_resp
+        by_id = {item["cluster_id"]: item for item in verify_resp["data"]}
+        assert "active-srv" in by_id and by_id["active-srv"]["loss_pct"] == 0.0, f"Active tunnel verify failed: {verify_resp}"
+        assert "probe-srv2" in by_id and by_id["probe-srv2"]["loss_pct"] == 0.0, f"Secondary isolated hadal-probe verify failed: {verify_resp}"
+        # Ensure hadal-probe interface, table 51840 rule, and probe firewall rules were completely torn down
+        probe_link = subprocess.run(["nsenter", "-t", str(cli_proc.pid), "-n", "ip", "link", "show", "hadal-probe"], capture_output=True, text=True)
+        assert probe_link.returncode != 0, f"hadal-probe leaked after verification: {probe_link.stdout}"
+        rules_after = subprocess.run(["nsenter", "-t", str(cli_proc.pid), "-n", "ip", "rule", "show"], capture_output=True, text=True, check=True).stdout
+        assert "51840" not in rules_after and "0xca6e" not in rules_after, f"Probe ip rule leaked: {rules_after}"
+        nft_after = subprocess.run(["nsenter", "-t", str(cli_proc.pid), "-n", "nft", "list", "ruleset"], capture_output=True, text=True, check=True).stdout
+        assert "hadal-probe" not in nft_after and "192.0.2.10" not in nft_after, f"Probe firewall rules leaked: {nft_after}"
+        r_post_probe = ns_exec("import urllib.request; print(urllib.request.urlopen('http://198.51.100.1:8080', timeout=3).read().decode())")
+        assert r_post_probe.stdout.strip() == "SRC=10.99.0.2", f"Active tunnel disrupted by probe: {r_post_probe.stdout} {r_post_probe.stderr}"
+        print(
+            f"      PASS: Verified active={by_id['active-srv']['avg_ms']:.2f}ms & isolated probe={by_id['probe-srv2']['avg_ms']:.2f}ms; "
+            "hadal-probe cleaned up and active tunnel untouched"
+        )
+
+        # TEST 7: Killswitch Collapse Check (abruptly delete hadal-wg; verify traffic is blocked!)
+        print("[7/7] Testing killswitch under abrupt tunnel collapse...")
         subprocess.run(["nsenter", "-t", str(cli_proc.pid), "-n", "ip", "link", "del", "hadal-wg"], check=True)
         st_drop = ipc_call(sock_path, {"op": "status"})["data"]
         assert st_drop["state"] == "killswitch_locked", f"Expected killswitch_locked, got: {st_drop}"
@@ -557,11 +638,12 @@ except Exception as e:
         sniff = json.loads(sniff_json.read_text())
         print(f"[AUDIT] Wire sniffer summary: {sniff}")
         assert sniff["wg_udp"] > 0, "Expected WireGuard UDP packets on wire"
+        assert sniff["probe_wg_udp"] > 0, "Expected isolated hadal-probe WireGuard UDP packets on wire"
         assert sniff["bypass_http"] > 0, "Expected split-tunnel bypassed HTTP packets on wire"
         assert len(sniff["non_wg_v4"]) == 0, f"UNEXPECTED IPv4 LEAK PACKETS: {sniff['non_wg_v4']}"
         assert len(sniff["rogue_dns"]) == 0, f"UNEXPECTED DNS LEAK PACKETS: {sniff['rogue_dns']}"
         assert len(sniff["ipv6_leaks"]) == 0, f"UNEXPECTED IPv6 LEAK PACKETS: {sniff['ipv6_leaks']}"
-        print("ALL 6 REAL-KERNEL NETNS LEAK & SPLIT-TUNNEL TESTS PASSED WITH 0 LEAKS!")
+        print("ALL 7 REAL-KERNEL NETNS LEAK, SPLIT-TUNNEL & CONNECTED-PROBE TESTS PASSED WITH 0 LEAKS!")
 
     finally:
         for p in (srv_proc, cli_proc):

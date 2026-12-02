@@ -93,7 +93,8 @@ mod tests {
     impl RoutingBackend for NoopRt {
         fn configure_routing<'a>(&'a self, _cfg: &'a RoutingConfig) -> BoxFuture<'a, Result<()>> { Box::pin(async { Ok(()) }) }
         fn teardown_routing(&self) -> BoxFuture<'_, Result<()>> { Box::pin(async { Ok(()) }) }
-        fn add_host_route(&self, _ifindex: u32, _dest: Ipv4Addr) -> BoxFuture<'_, Result<()>> { Box::pin(async { Ok(()) }) }
+        fn configure_probe_routing(&self, _ifindex: u32, _dest: Ipv4Addr) -> BoxFuture<'_, Result<()>> { Box::pin(async { Ok(()) }) }
+        fn teardown_probe_routing(&self) -> BoxFuture<'_, Result<()>> { Box::pin(async { Ok(()) }) }
     }
     struct NoopDns;
     impl DnsBackend for NoopDns {
@@ -114,7 +115,7 @@ mod tests {
     }
     struct NoopProber;
     impl TunnelProber for NoopProber {
-        fn measure_icmp_on_iface<'a>(&'a self, _i: &'a str, _t: &'a str, _c: u32) -> BoxFuture<'a, Option<PingStats>> { Box::pin(async { None }) }
+        fn measure_icmp_on_iface<'a>(&'a self, _i: &'a str, _t: &'a str, _c: u32, _m: Option<u32>) -> BoxFuture<'a, Option<PingStats>> { Box::pin(async { None }) }
     }
 
     #[tokio::test]

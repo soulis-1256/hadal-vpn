@@ -11,10 +11,13 @@ use hadal_core::{Result, HadalError, SplitMode};
 use super::wireguard::WG_FWMARK;
 
 pub const HADAL_RT_TABLE: u32 = 51839;
+pub const HADAL_PROBE_RT_TABLE: u32 = 51840;
 pub const CONTROL_FWMARK: u32 = 0xca6d;
+pub const PROBE_INNER_FWMARK: u32 = 0xca6e;
 pub const BYPASS_FWMARK: u32 = 0xca80;
 pub const ONLY_VPN_FWMARK: u32 = 0xca81;
 
+pub const PREF_PROBE_RULE: u32 = 5181;
 pub const PREF_CONTROL_RULE: u32 = 5182;
 pub const PREF_BYPASS_RULE: u32 = 5185;
 pub const PREF_LAN_SUPPRESS_RULE: u32 = 5190;
@@ -52,7 +55,8 @@ pub struct PlannedRule {
 pub trait RoutingBackend: Send + Sync {
     fn configure_routing<'a>(&'a self, cfg: &'a RoutingConfig) -> BoxFuture<'a, Result<()>>;
     fn teardown_routing(&self) -> BoxFuture<'_, Result<()>>;
-    fn add_host_route(&self, ifindex: u32, dest: Ipv4Addr) -> BoxFuture<'_, Result<()>>;
+    fn configure_probe_routing(&self, ifindex: u32, dest: Ipv4Addr) -> BoxFuture<'_, Result<()>>;
+    fn teardown_probe_routing(&self) -> BoxFuture<'_, Result<()>>;
 }
 
 /// Real Linux `rtnetlink` policy routing backend.
@@ -82,8 +86,28 @@ impl RoutingBackend for NetlinkRouting {
         Box::pin(teardown_routing(&self.handle))
     }
 
-    fn add_host_route(&self, ifindex: u32, dest: Ipv4Addr) -> BoxFuture<'_, Result<()>> {
-        Box::pin(add_host_route(&self.handle, ifindex, dest))
+    fn configure_probe_routing(&self, ifindex: u32, dest: Ipv4Addr) -> BoxFuture<'_, Result<()>> {
+        Box::pin(configure_probe_routing(&self.handle, ifindex, dest))
+    }
+
+    fn teardown_probe_routing(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(teardown_probe_routing(&self.handle))
+    }
+}
+
+/// Build the isolated probe routing plan (`table 51840` + `fwmark 0xca6e`) so ephemeral
+/// gaming verification probes never modify `main` or interfere with an active `hadal-wg` tunnel.
+pub fn build_probe_routing_plan(dest: Ipv4Addr) -> RoutingPlan {
+    RoutingPlan {
+        routes: vec![(dest, 32)],
+        rules: vec![PlannedRule {
+            priority: PREF_PROBE_RULE,
+            table: HADAL_PROBE_RT_TABLE,
+            fwmark: Some(PROBE_INNER_FWMARK),
+            invert: false,
+            dest_prefix: None,
+            suppress_prefixlen_zero: false,
+        }],
     }
 }
 
@@ -172,19 +196,103 @@ pub fn build_routing_plan(cfg: &RoutingConfig) -> Result<RoutingPlan> {
     Ok(RoutingPlan { routes, rules })
 }
 
-pub async fn add_host_route(handle: &Handle, ifindex: u32, dest: Ipv4Addr) -> Result<()> {
-    let route = RouteMessageBuilder::<Ipv4Addr>::new()
-        .destination_prefix(dest, 32)
-        .output_interface(ifindex)
-        .table_id(254)
-        .build();
-    handle
-        .route()
-        .add(route)
-        .replace()
-        .execute()
+pub async fn configure_probe_routing(
+    handle: &Handle,
+    ifindex: u32,
+    dest: Ipv4Addr,
+) -> Result<()> {
+    let plan = build_probe_routing_plan(dest);
+    teardown_probe_routing(handle).await?;
+    ensure_src_valid_mark();
+
+    for (addr, prefix_len) in plan.routes {
+        let route = RouteMessageBuilder::<Ipv4Addr>::new()
+            .destination_prefix(addr, prefix_len)
+            .output_interface(ifindex)
+            .table_id(HADAL_PROBE_RT_TABLE)
+            .build();
+        handle
+            .route()
+            .add(route)
+            .replace()
+            .execute()
+            .await
+            .map_err(|e| {
+                HadalError::WireGuard(format!("Failed to add probe route {addr}/{prefix_len}: {e}"))
+            })?;
+    }
+
+    for planned in plan.rules {
+        let mut req = handle
+            .rule()
+            .add()
+            .v4()
+            .action(RuleAction::ToTable)
+            .table_id(planned.table)
+            .priority(planned.priority);
+        if let Some(mark) = planned.fwmark {
+            req = req.fw_mark(mark);
+        }
+        req.execute().await.map_err(|e| {
+            HadalError::WireGuard(format!(
+                "Failed to add probe ip rule priority {}: {e}",
+                planned.priority
+            ))
+        })?;
+    }
+
+    Ok(())
+}
+
+pub async fn teardown_probe_routing(handle: &Handle) -> Result<()> {
+    let mut rules = handle.rule().get(IpVersion::V4).execute();
+    let mut to_del = Vec::new();
+    while let Some(rule) = rules
+        .try_next()
         .await
-        .map_err(|e| HadalError::WireGuard(format!("Failed to add probe route {dest}/32: {e}")))
+        .map_err(|e| HadalError::WireGuard(format!("Failed listing ip rules: {e}")))?
+    {
+        let is_probe = rule.attributes.iter().any(|attr| {
+            use rtnetlink::packet_route::rule::RuleAttribute;
+            match attr {
+                RuleAttribute::Priority(p) => *p == PREF_PROBE_RULE,
+                RuleAttribute::Table(t) => *t == HADAL_PROBE_RT_TABLE,
+                _ => false,
+            }
+        });
+        if is_probe {
+            to_del.push(rule);
+        }
+    }
+
+    for rule in to_del {
+        let _ = handle.rule().del(rule).execute().await;
+    }
+
+    let mut routes = handle
+        .route()
+        .get(
+            RouteMessageBuilder::<Ipv4Addr>::new()
+                .table_id(HADAL_PROBE_RT_TABLE)
+                .build(),
+        )
+        .execute();
+    let mut del_routes = Vec::new();
+    while let Ok(Some(route)) = routes.try_next().await {
+        if route.header.table == HADAL_PROBE_RT_TABLE as u8
+            || route.attributes.iter().any(|a| {
+                use rtnetlink::packet_route::route::RouteAttribute;
+                matches!(a, RouteAttribute::Table(t) if *t == HADAL_PROBE_RT_TABLE)
+            })
+        {
+            del_routes.push(route);
+        }
+    }
+    for r in del_routes {
+        let _ = handle.route().del(r).execute().await;
+    }
+
+    Ok(())
 }
 
 pub async fn configure_routing(
@@ -393,5 +501,20 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.to_string().contains("Invalid game CIDR"));
+    }
+
+    #[test]
+    fn probe_routing_plan_isolates_table_and_precedes_control_rule() {
+        let dest = Ipv4Addr::new(34, 1, 2, 3);
+        let plan = build_probe_routing_plan(dest);
+        assert_eq!(plan.routes, vec![(dest, 32)]);
+        assert_eq!(plan.rules.len(), 1);
+        let rule = &plan.rules[0];
+        assert_eq!(rule.priority, PREF_PROBE_RULE);
+        assert_eq!(rule.table, HADAL_PROBE_RT_TABLE);
+        assert_eq!(rule.fwmark, Some(PROBE_INNER_FWMARK));
+        assert!(!rule.invert);
+        assert!(rule.priority < PREF_CONTROL_RULE);
+        assert_ne!(rule.table, HADAL_RT_TABLE);
     }
 }

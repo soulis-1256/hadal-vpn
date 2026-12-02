@@ -8,8 +8,8 @@ use base64::Engine;
 use hadal_core::auth::AuthResponse;
 use hadal_core::{
     daemon_socket_path, endpoint_for_domain, jwt_is_expired_at, load_settings_from,
-    save_settings_to, split_host_port_u16, AppSettings, BoxFuture, Clock, DaemonClient,
-    DaemonRequest, DaemonResponse, DaemonStatus, FileSessionStore, FileSettingsStore,
+    save_settings_to, split_host_port_u16, AppSettings, AutoConnectMode, BoxFuture, Clock,
+    DaemonClient, DaemonRequest, DaemonResponse, DaemonStatus, FileSessionStore, FileSettingsStore,
     FileWgKeyStore, HadalClient, HadalError, HttpRequest, HttpResponse, HttpTransport,
     KeyPairGenerator, PersistedWgKey, Result, Session, SessionStore, SettingsStore, Sleeper,
     SplitMode, SplitTunnelConfig, TunnelState, WgKeyPair, WgKeyStore, WG_KEY_RENEWAL_MARGIN_SECS,
@@ -496,13 +496,15 @@ fn settings_store_migrates_legacy_split_lists_and_roundtrips() {
     std::fs::write(store.path(), legacy_only_vpn).unwrap();
     let migrated = load_settings_from(dir.path());
     assert!(!migrated.killswitch);
+    assert_eq!(migrated.auto_connect, AutoConnectMode::Off);
     assert_eq!(migrated.split_tunnel.mode, SplitMode::OnlyVpn);
     assert_eq!(migrated.split_tunnel.only_vpn_apps, vec!["firefox", "obs"]);
     assert!(migrated.split_tunnel.bypass_apps.is_empty());
     assert_eq!(migrated.split_tunnel.apps, vec!["firefox", "obs"]);
 
-    // Save & reload roundtrips custom fields
+    // Save & reload roundtrips custom fields including auto_connect modes
     let updated = AppSettings {
+        auto_connect: AutoConnectMode::GamingBest,
         manual_mtu: Some(1380),
         auto_mtu: false,
         game_only_routing: true,
@@ -519,6 +521,13 @@ fn settings_store_migrates_legacy_split_lists_and_roundtrips() {
     };
     save_settings_to(dir.path(), &updated).unwrap();
     assert_eq!(store.load(), updated);
+
+    let last_srv = AppSettings {
+        auto_connect: AutoConnectMode::LastServer,
+        ..updated.clone()
+    };
+    save_settings_to(dir.path(), &last_srv).unwrap();
+    assert_eq!(store.load().auto_connect, AutoConnectMode::LastServer);
 
     // Corrupt settings file falls back safely to defaults
     std::fs::write(store.path(), "not valid json").unwrap();

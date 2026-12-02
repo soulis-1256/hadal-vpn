@@ -1,18 +1,29 @@
 import SplitIcon from "lucide-solid/icons/git-branch";
+import Zap from "lucide-solid/icons/zap";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import type { EndpointCandidate, GameProfile, GamingScanReport } from "../types";
+import type {
+  Cluster,
+  DaemonStatus,
+  EndpointCandidate,
+  GameProfile,
+  GamingRunMode,
+  GamingScanReport,
+} from "../types";
 import { attachMiddleClickScroll, type MiddleClickScrollHandle } from "../utils/middleClickScroll";
+import { Flag } from "./Flag";
 import { FullPageHeader } from "./FullPageHeader";
 import { Select, type SelectOption } from "./Select";
 import { Toggle } from "./Toggle";
 
 interface GamingViewProps {
   games: GameProfile[];
+  clusters: Cluster[];
   favoriteGame: string;
   favoriteRegion: string;
   gameOnlyRouting: boolean;
-  scanning: boolean;
-  connectingBest: boolean;
+  runMode: GamingRunMode;
+  connectingTarget: EndpointCandidate | null;
+  daemonStatus: DaemonStatus;
   report: GamingScanReport | null;
   animClass: string;
   onBack: () => void;
@@ -76,10 +87,44 @@ export function GamingView(props: GamingViewProps) {
     return activeRegion()?.ping_host ?? "ping-de.ds.on.epicgames.com";
   });
 
-  const showingEstimatesOnly = createMemo(() => {
+  const isBusy = () => props.runMode !== "idle";
+  const isScanning = () => props.runMode === "scan" || props.runMode === "best_scanning";
+  const isConnectingBest = () => props.runMode === "best_connecting";
+
+  const countryCodeByCluster = createMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of props.clusters) {
+      if (c.countryCode) map.set(c.id, c.countryCode);
+    }
+    return map;
+  });
+
+  function countryCodeFor(cand: EndpointCandidate): string {
+    const fromCluster = countryCodeByCluster().get(cand.cluster_id);
+    if (fromCluster) return fromCluster;
+    const prefix = cand.domain.split("-")[0] ?? "";
+    return /^[a-zA-Z]{2}$/.test(prefix) ? prefix.toUpperCase() : "";
+  }
+
+  function matchesActiveTunnel(cand: EndpointCandidate, idx: number): boolean {
+    const st = props.daemonStatus;
+    if (st.state !== "protected") return false;
+    const activeIp = st.endpoint?.split(":")[0];
+    if (activeIp) return activeIp === cand.endpoint_ip;
+    return st.cluster_id === cand.cluster_id && idx === 0;
+  }
+
+  const displayedCandidates = createMemo(() => {
     const r = props.report;
-    if (!r || props.scanning || r.candidates.length === 0) return false;
-    return r.candidates.every((c) => c.verified_tunnel_ms === null);
+    if (!r) return [];
+    const verified = r.candidates.filter((c) => c.verified_tunnel_ms !== null);
+    return verified.length > 0 ? verified : r.candidates;
+  });
+
+  const showingEstimatesOnly = createMemo(() => {
+    const list = displayedCandidates();
+    if (isScanning() || list.length === 0) return false;
+    return list.every((c) => c.verified_tunnel_ms === null);
   });
 
   function handleGameChange(gameId: string) {
@@ -152,7 +197,7 @@ export function GamingView(props: GamingViewProps) {
             <div style={{ flex: 1, "min-width": 0 }}>
               <Toggle
                 title="Game-Only Split"
-                description="Tunnel only game CIDRs; keep desktop direct"
+                description="Route only game traffic through VPN"
                 checked={props.gameOnlyRouting}
                 onChange={(next) =>
                   props.onUpdateGameSettings(selectedGame(), selectedRegion(), next)
@@ -167,7 +212,7 @@ export function GamingView(props: GamingViewProps) {
             type="button"
             class="btn-surf"
             data-spot=""
-            disabled={props.scanning || props.connectingBest}
+            disabled={isBusy()}
             onClick={() =>
               props.onScan(
                 selectedGame(),
@@ -176,14 +221,14 @@ export function GamingView(props: GamingViewProps) {
               )
             }
           >
-            {props.scanning ? "Scanning…" : "Scan"}
+            {props.runMode === "scan" ? "Scanning…" : "Scan"}
           </button>
 
           <button
             type="button"
             class="btn-pri"
             data-spot=""
-            disabled={props.scanning || props.connectingBest}
+            disabled={isBusy()}
             onClick={() =>
               props.onConnectBest(
                 selectedGame(),
@@ -193,145 +238,177 @@ export function GamingView(props: GamingViewProps) {
               )
             }
           >
-            {props.connectingBest ? "Connecting…" : "Connect Best"}
+            {props.runMode === "best_scanning"
+              ? "Scanning…"
+              : props.runMode === "best_connecting"
+                ? "Connecting…"
+                : "Connect Best"}
           </button>
         </div>
 
-        <Show when={props.scanning}>
+        <Show when={isScanning()}>
           <div class="scan-track">
             <div class="scan-bar" />
           </div>
-          <div class="empty-card">
-            Probing <span class="mono" style={{ color: "var(--ink)" }}>{targetHostDisplay()}</span> across{" "}
-            {activeGame()?.name ?? "game"} relays…
+          <div class="empty-card scan-status">
+            <div class="scan-line">
+              {props.runMode === "best_scanning"
+                ? `Finding best route for ${activeGame()?.name ?? "game"}…`
+                : `Testing ${activeGame()?.name ?? "game"} servers…`}
+            </div>
+            <div class="scan-host mono">{targetHostDisplay()}</div>
           </div>
         </Show>
 
-        <Show when={!props.scanning && !props.report}>
-          <div class="empty-card">
-            Target: <span class="mono" style={{ color: "var(--ink)" }}>{targetHostDisplay()}</span>
-            <div style={{ "margin-top": "4px" }}>Press Scan to benchmark endpoints</div>
+        <Show when={isConnectingBest() && props.connectingTarget}>
+          {(target) => {
+            const rtt = () => target().verified_tunnel_ms ?? target().estimated_total_ms;
+            const prefix = () => (target().verified_tunnel_ms !== null ? "" : "~");
+            return (
+              <>
+                <div class="scan-track">
+                  <div class="scan-bar" />
+                </div>
+                <div class="best-banner connecting" role="status">
+                  <div class="best-ico">
+                    <Zap size={15} strokeWidth={2.2} />
+                  </div>
+                  <div class="best-copy">
+                    <b>Connecting to #1 {target().location}</b>
+                    <small>
+                      {prefix()}
+                      {rtt().toFixed(1)} ms · {target().endpoint_ip}
+                    </small>
+                  </div>
+                </div>
+              </>
+            );
+          }}
+        </Show>
+
+        <Show when={!isScanning() && !props.report}>
+          <div class="empty-card scan-status">
+            <div class="scan-line">Press Scan to test server ping</div>
+            <div class="scan-host mono">{targetHostDisplay()}</div>
           </div>
         </Show>
 
-        <Show when={!props.scanning && props.report}>
-          {(report) => (
-            <div class="list-fade">
-              <div class="sec-head">
-                <b>{report().target_host}</b>
-                <small>
-                  PMTU {report().wan_pmtu} → {report().recommended_mtu}
-                </small>
-              </div>
-
-              <div class="stat-frame">
-                <Show
-                  when={report().baseline_direct}
-                  fallback={
-                    <div class="stat-note">Direct ICMP baseline unavailable on WAN</div>
-                  }
-                >
-                  {(b) => (
-                    <div class="stat3">
-                      <div>
-                        <small>Direct Avg</small>
-                        <b>{b().avg_ms.toFixed(1)} ms</b>
-                      </div>
-                      <div>
-                        <small>Min / Max</small>
-                        <b>
-                          {b().min_ms.toFixed(0)} / {b().max_ms.toFixed(0)}
-                        </b>
-                      </div>
-                      <div>
-                        <small>Jitter</small>
-                        <b>±{b().mdev_ms.toFixed(2)} ms</b>
-                      </div>
+        <Show when={!isScanning() && props.report}>
+          {(report) => {
+            const list = () => displayedCandidates();
+            const baseAvg = () => report().baseline_direct?.avg_ms;
+            const activeCand = () => list().find((c, i) => matchesActiveTunnel(c, i));
+            const isConnectedVpn = () => props.daemonStatus.state === "protected";
+            const compareLabel = () => (isConnectedVpn() ? "With VPN" : "Best VPN");
+            const compareMs = () => {
+              if (isConnectedVpn()) {
+                const matched = activeCand();
+                if (matched?.verified_tunnel_ms !== null && matched?.verified_tunnel_ms !== undefined) {
+                  return matched.verified_tunnel_ms;
+                }
+                const live = report().active_tunnel_ping?.avg_ms;
+                if (live !== undefined) return live;
+              }
+              const best = list()[0];
+              return best ? (best.verified_tunnel_ms ?? best.estimated_total_ms) : undefined;
+            };
+            const deltaMs = () => {
+              const base = baseAvg();
+              const cmp = compareMs();
+              return base !== undefined && cmp !== undefined ? cmp - base : null;
+            };
+            return (
+              <div class="list-fade">
+                <div class="ping-strip">
+                  <div class="ping-cell">
+                    <span>Without VPN</span>
+                    <b>
+                      {baseAvg() !== undefined ? `${baseAvg()!.toFixed(1)} ms` : "Unavailable"}
+                    </b>
+                  </div>
+                  <Show when={compareMs() !== undefined}>
+                    <div class="ping-cell right">
+                      <span>{compareLabel()}</span>
+                      <b>
+                        {compareMs()!.toFixed(1)} ms
+                        <Show when={deltaMs() !== null}>
+                          <em class={deltaMs()! <= 0 ? "good" : "warn"}>
+                            {deltaMs()! > 0 ? "+" : ""}
+                            {deltaMs()!.toFixed(1)}
+                          </em>
+                        </Show>
+                      </b>
                     </div>
-                  )}
+                  </Show>
+                </div>
+
+                <Show when={showingEstimatesOnly()}>
+                  <div class="wan-hint">
+                    Showing estimated pings — live server testing is unavailable right now
+                  </div>
                 </Show>
 
-                <Show when={report().active_tunnel_ping}>
-                  {(tp) => {
-                    const baseAvg = report().baseline_direct?.avg_ms;
-                    const delta = baseAvg !== undefined ? tp().avg_ms - baseAvg : null;
+                <For each={list()}>
+                  {(cand, idx) => {
+                    const hasVerified = () => cand.verified_tunnel_ms !== null;
+                    const rttMs = () => cand.verified_tunnel_ms ?? cand.estimated_total_ms;
+                    const loss = () => cand.verified_loss_pct ?? 0;
+                    const hasLoss = () => loss() > 0;
+                    const isConnected = () => matchesActiveTunnel(cand, idx());
+                    const msColor = () => {
+                      if (isConnected() || hasLoss()) return "#ffb547";
+                      if (idx() === 0) return "#3ee6d0";
+                      return "var(--ink)";
+                    };
+                    const subColor = () => {
+                      if (isConnected() || hasLoss()) return "#ffb547";
+                      if (!hasVerified()) return "#8fb3ff";
+                      return "var(--mute)";
+                    };
+                    const subText = () => {
+                      if (isConnected()) {
+                        return hasLoss() ? `${loss()}% loss` : "Connected";
+                      }
+                      if (hasLoss()) return `${loss()}% loss`;
+                      if (!hasVerified()) return "estimated";
+                      return cand.load !== null ? `${cand.load}% load` : "";
+                    };
                     return (
-                      <div class="tun-live">
-                        <span>
-                          {report().active_tunnel_label ?? "Active Tunnel"} (live)
-                        </span>
-                        <b>
-                          {tp().avg_ms.toFixed(1)} ms
-                          <Show when={delta !== null}>
-                            <span>
-                              ({delta! >= 0 ? "+" : ""}
-                              {delta!.toFixed(1)} ms)
-                            </span>
+                      <button
+                        type="button"
+                        class="cand"
+                        data-spot=""
+                        data-best={idx() === 0 ? "true" : "false"}
+                        data-active={isConnected() ? "true" : "false"}
+                        disabled={isBusy()}
+                        onMouseEnter={() => props.onHoverCluster(cand.cluster_id)}
+                        onMouseLeave={() => props.onHoverCluster(null)}
+                        onClick={() => props.onConnectCandidate(cand, report())}
+                      >
+                        <span class="rk">#{idx() + 1}</span>
+                        <Flag code={countryCodeFor(cand)} title={cand.country} size="sm" />
+                        <div class="m">
+                          <b>
+                            <span class="cand-loc">{cand.location}</span>
+                          </b>
+                          <small>{cand.endpoint_ip}</small>
+                        </div>
+                        <div class="ms">
+                          <span style={{ color: msColor() }}>
+                            {hasVerified() ? "" : "~"}
+                            {rttMs().toFixed(1)} ms
+                          </span>
+                          <Show when={subText().length > 0}>
+                            <small style={{ color: subColor() }}>{subText()}</small>
                           </Show>
-                        </b>
-                      </div>
+                        </div>
+                      </button>
                     );
                   }}
-                </Show>
+                </For>
               </div>
-
-              <Show when={showingEstimatesOnly()}>
-                <div class="wan-hint">
-                  Showing WAN hop estimates — disconnect active tunnel to run live E2E probes
-                </div>
-              </Show>
-
-              <For each={report().candidates}>
-                {(cand, idx) => {
-                  const hasVerified = () => cand.verified_tunnel_ms !== null;
-                  const rttMs = () => cand.verified_tunnel_ms ?? cand.estimated_total_ms;
-                  const loss = () => cand.verified_loss_pct ?? 0;
-                  const hasLoss = () => loss() > 0;
-                  return (
-                    <button
-                      type="button"
-                      class="cand"
-                      data-spot=""
-                      data-best={idx() === 0 ? "true" : "false"}
-                      onMouseEnter={() => props.onHoverCluster(cand.cluster_id)}
-                      onMouseLeave={() => props.onHoverCluster(null)}
-                      onClick={() => props.onConnectCandidate(cand, report())}
-                    >
-                      <span class="rk">#{idx() + 1}</span>
-                      <div class="m">
-                        <b>
-                          {cand.location}, {cand.country}
-                        </b>
-                        <small>
-                          {cand.endpoint_ip}
-                          {cand.load !== null ? ` · ${cand.load}% load` : ""}
-                        </small>
-                      </div>
-                      <div class="ms">
-                        <span
-                          style={{
-                            color: hasLoss() ? "#ffb547" : idx() === 0 ? "#3ee6d0" : "var(--ink)",
-                          }}
-                        >
-                          {hasVerified() ? "" : "~"}
-                          {rttMs().toFixed(1)} ms
-                        </span>
-                        <small
-                          style={{
-                            color: hasLoss() ? "#ffb547" : hasVerified() ? "#3ee6d0" : "#8fb3ff",
-                          }}
-                        >
-                          {hasVerified()
-                            ? `${hasLoss() ? `${loss()}% loss · ` : ""}verified`
-                            : `est · hop ${cand.direct_rtt_ms.toFixed(1)} ms`}
-                        </small>
-                      </div>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
-          )}
+            );
+          }}
         </Show>
       </div>
     </div>

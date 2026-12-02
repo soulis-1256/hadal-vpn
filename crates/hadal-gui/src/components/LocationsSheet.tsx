@@ -1,4 +1,3 @@
-import Check from "lucide-solid/icons/check";
 import ChevronDown from "lucide-solid/icons/chevron-down";
 import RefreshCw from "lucide-solid/icons/refresh-cw";
 import X from "lucide-solid/icons/x";
@@ -6,6 +5,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import { isStaticCluster } from "../globe/clusterPins";
 import type { Cluster, GamingScanReport } from "../types";
 import { attachMiddleClickScroll, type MiddleClickScrollHandle } from "../utils/middleClickScroll";
+import { Flag } from "./Flag";
 import { SearchInput } from "./SearchInput";
 import { SegmentedTabs, type SegmentedTabOption } from "./SegmentedTabs";
 
@@ -88,11 +88,11 @@ function CountryGroupRow(props: CountryGroupRowProps) {
         aria-expanded={props.open ? "true" : "false"}
         onClick={() => props.onToggle(props.group.country)}
       >
-        <span class="cc-pill">{props.group.countryCode}</span>
+        <Flag code={props.group.countryCode} title={props.group.country} size="md" />
         <b>{props.group.country}</b>
         <span class="meta">
-          {props.group.items.length} ·{" "}
-          {props.group.bestLoad < 999 ? `${props.group.bestLoad}%` : "--"}
+          {props.group.items.length} {props.group.items.length === 1 ? "server" : "servers"}
+          {props.group.bestLoad < 999 ? ` · ${props.group.bestLoad}% load` : ""}
         </span>
         <span class="chev">
           <ChevronDown size={15} strokeWidth={2.1} />
@@ -108,6 +108,10 @@ function CountryGroupRow(props: CountryGroupRowProps) {
                 const isSelected = () => !isActive() && props.selectedClusterId === c.id;
                 const isConnecting = () => props.connectingClusterId === c.id;
                 const ping = () => props.pingLookup().get(c.id);
+                const hostLabel = () =>
+                  (c.connectionName ?? c.id).replace(/\.prod\.surfshark\.com$/i, "");
+                const showLoadInSub = () =>
+                  c.load !== null && (isActive() || isConnecting() || ping() !== undefined);
                 return (
                   <button
                     type="button"
@@ -120,29 +124,26 @@ function CountryGroupRow(props: CountryGroupRowProps) {
                   >
                     <div class="m">
                       <b>
-                        <span>{c.location ?? c.id}</span>
+                        <span class="city-name">{c.location ?? c.id}</span>
                         <Show when={isStaticCluster(c)}>
                           <span class="tag-s">STATIC</span>
                         </Show>
                       </b>
                       <small>
-                        {c.connectionName ?? c.id}
-                        {c.load !== null ? ` · ${c.load}% load` : ""}
+                        {hostLabel()}
+                        {showLoadInSub() ? ` · ${c.load}% load` : ""}
                       </small>
                     </div>
                     <span class="p">
-                      <Show
-                        when={!isActive()}
-                        fallback={<Check size={14} strokeWidth={2.4} />}
-                      >
-                        {isConnecting()
-                          ? "…"
+                      {isActive()
+                        ? "Connected"
+                        : isConnecting()
+                          ? "Connecting…"
                           : ping() !== undefined
-                            ? `${ping()}ms`
+                            ? `${ping()} ms`
                             : c.load !== null
-                              ? `${c.load}%`
+                              ? `${c.load}% load`
                               : "Connect"}
-                      </Show>
                     </span>
                   </button>
                 );

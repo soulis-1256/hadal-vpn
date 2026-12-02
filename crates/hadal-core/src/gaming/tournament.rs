@@ -287,10 +287,9 @@ pub async fn scan_gaming_with_deps(
             ))
         })
         .collect();
+    sort_gaming_candidates(&mut candidates);
 
-    finalize_gaming_candidates(&mut candidates, 3, 15);
-
-    Ok(GamingScanReport {
+    let mut report = GamingScanReport {
         game_id: game_id.to_string(),
         region_id: region_id.to_string(),
         target_host,
@@ -301,7 +300,15 @@ pub async fn scan_gaming_with_deps(
         recommended_mtu: recommended_wg_mtu(probe.wan_pmtu),
         candidates,
         game_cidrs: probe.game_cidrs,
-    })
+    };
+
+    if is_protected {
+        if let Some(reg) = registrar {
+            verify_top_candidates_with(daemon, doh, keys, reg, clusters, &mut report).await;
+        }
+    }
+    finalize_gaming_candidates(&mut report.candidates, 3, 15);
+    Ok(report)
 }
 
 pub fn build_verify_targets(
@@ -341,9 +348,10 @@ pub fn apply_verified_results(report: &mut GamingScanReport, results: Vec<Verifi
     sort_gaming_candidates(&mut report.candidates);
 }
 
-/// Measure real end-to-end RTT through an ephemeral `hadal-probe` WireGuard tunnel when disconnected:
-/// Pass 1 sweeps up to 12 city & `/16`-subnet diverse candidates (4 samples each), then Pass 2
-/// confirms the top 3 winners with 8 steady-state samples so jitter/loss decide the podium.
+/// Measure real end-to-end RTT through an isolated `hadal-probe` WireGuard tunnel (both when
+/// disconnected and while protected): Pass 1 sweeps up to 12 city & `/16`-subnet diverse
+/// candidates (4 samples each), then Pass 2 confirms the top 3 winners with 8 steady-state samples
+/// so jitter/loss decide the podium.
 pub async fn verify_top_candidates_with(
     daemon: &dyn DaemonClient,
     doh: Arc<dyn DohTransport>,

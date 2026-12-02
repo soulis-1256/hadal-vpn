@@ -56,9 +56,9 @@ const STARS: Star[] = Array.from({ length: 85 }, () => ({
 }));
 
 function accentColorForState(state: GlobeVisualState): string {
-  if (state === "protected") return "#3ee6d0";
+  if (state === "protected") return "#ffb547";
   if (state === "connecting") return "#8fb3ff";
-  return "#ffb547";
+  return "#9fb6ff";
 }
 
 function resolveTierWithHysteresis(z: number, cur: GlobeTier): GlobeTier {
@@ -427,7 +427,7 @@ export function OrbitGlobe(props: OrbitGlobeProps) {
           cam.cy,
           cam.appR * 1.22,
         );
-        halo.addColorStop(0, isProtected ? "rgba(62,230,208,0.22)" : "rgba(95,140,255,0.2)");
+        halo.addColorStop(0, "rgba(95,140,255,0.22)");
         halo.addColorStop(1, "rgba(90,140,255,0)");
         skyCtx.fillStyle = halo;
         skyCtx.beginPath();
@@ -458,7 +458,7 @@ export function OrbitGlobe(props: OrbitGlobeProps) {
         hudCtx.clearRect(0, 0, GLOBE_W, GLOBE_H);
 
         // Limb highlight ring
-        hudCtx.strokeStyle = isProtected ? "rgba(62,230,208,0.28)" : "rgba(145,175,255,0.22)";
+        hudCtx.strokeStyle = "rgba(145,175,255,0.24)";
         hudCtx.lineWidth = 1;
         hudCtx.beginPath();
         hudCtx.arc(cam.cx, cam.cy, cam.appR, 0, Math.PI * 2);
@@ -513,6 +513,18 @@ export function OrbitGlobe(props: OrbitGlobeProps) {
           const { pin, isActiveBeacon } = renderEntries[i];
           const pt = projectSurfacePoint(pin.lat, pin.lon, cam);
           if (!pt.visible) continue;
+
+          // When zoomed out to Continent tier and the active beacon sits near a continent's
+          // center (e.g. Frankfurt & Europe), suppress the continent pin completely (dot,
+          // obstacle, hit target, and label) so two overlapping pins never fight on hover.
+          if (
+            !isActiveBeacon &&
+            activeTier === "continent" &&
+            activeCityScreen !== null &&
+            Math.hypot(pt.x - activeCityScreen.x, pt.y - activeCityScreen.y) < 34
+          ) {
+            continue;
+          }
 
           const iv: InViewPin = {
             key: pin.key,
@@ -572,56 +584,46 @@ export function OrbitGlobe(props: OrbitGlobeProps) {
             hudCtx.lineWidth = 1.5;
             hudCtx.stroke();
           } else {
-            // Avoid overlapping a continent dot right on top of the active beacon in Tier 1.
-            const nearActiveBeacon =
-              activeTier === "continent" &&
-              activeCityScreen !== null &&
-              Math.hypot(pt.x - activeCityScreen.x, pt.y - activeCityScreen.y) < 16;
+            const rBase =
+              pin.tier === "continent"
+                ? 3.1
+                : pin.tier === "country"
+                  ? 2.45 * pinScale
+                  : 2.1 * pinScale;
 
-            if (!nearActiveBeacon) {
-              const rBase =
-                pin.tier === "continent"
-                  ? 3.1
-                  : pin.tier === "country"
-                    ? 2.45 * pinScale
-                    : 2.1 * pinScale;
-
-              // Subtle outer ring on expandable Tier 2 countries with multiple cities.
-              if (pin.tier === "country" && !pin.isLeaf) {
-                hudCtx.strokeStyle = isHover
-                  ? "rgba(62,230,208,0.85)"
-                  : "rgba(180,204,255,0.45)";
-                hudCtx.lineWidth = 1.1;
-                hudCtx.beginPath();
-                hudCtx.arc(pt.x, pt.y, rBase + 2.5, 0, Math.PI * 2);
-                hudCtx.stroke();
-              } else if (isHover) {
-                hudCtx.strokeStyle = "#3ee6d0";
-                hudCtx.globalAlpha = 0.72;
-                hudCtx.lineWidth = 1.3;
-                hudCtx.beginPath();
-                hudCtx.arc(pt.x, pt.y, rBase + 3.2, 0, Math.PI * 2);
-                hudCtx.stroke();
-                hudCtx.globalAlpha = 1;
-              }
-
-              hudCtx.fillStyle = isHover ? "#3ee6d0" : "#eef3ff";
-              hudCtx.shadowColor = isHover ? "#3ee6d0" : "#9fb6ff";
-              hudCtx.shadowBlur = isHover ? 8 : 4;
+            // Subtle outer ring on expandable Tier 2 countries with multiple cities.
+            if (pin.tier === "country" && !pin.isLeaf) {
+              hudCtx.strokeStyle = isHover
+                ? "rgba(62,230,208,0.85)"
+                : "rgba(180,204,255,0.45)";
+              hudCtx.lineWidth = 1.1;
               hudCtx.beginPath();
-              hudCtx.arc(pt.x, pt.y, rBase, 0, Math.PI * 2);
-              hudCtx.fill();
-              hudCtx.shadowBlur = 0;
+              hudCtx.arc(pt.x, pt.y, rBase + 2.5, 0, Math.PI * 2);
+              hudCtx.stroke();
+            } else if (isHover) {
+              hudCtx.strokeStyle = "#3ee6d0";
+              hudCtx.globalAlpha = 0.72;
+              hudCtx.lineWidth = 1.3;
+              hudCtx.beginPath();
+              hudCtx.arc(pt.x, pt.y, rBase + 3.2, 0, Math.PI * 2);
+              hudCtx.stroke();
+              hudCtx.globalAlpha = 1;
             }
+
+            hudCtx.fillStyle = isHover ? "#3ee6d0" : "#eef3ff";
+            hudCtx.shadowColor = isHover ? "#3ee6d0" : "#9fb6ff";
+            hudCtx.shadowBlur = isHover ? 8 : 4;
+            hudCtx.beginPath();
+            hudCtx.arc(pt.x, pt.y, rBase, 0, Math.PI * 2);
+            hudCtx.fill();
+            hudCtx.shadowBlur = 0;
           }
 
           if (isHome) {
             if (pt.x >= 10 && pt.x <= GLOBE_W - 10 && pt.y >= 58 && pt.y <= 396) {
               nextProjected.push({ idx: i, x: pt.x, y: pt.y, pin, isActiveBeacon });
             }
-            // In Tier 1 overview, only continent labels appear persistently; active beacon labels on hover.
-            const autoLabelAllowed = !isActiveBeacon || isHover;
-            if (autoLabelAllowed && pt.x >= -40 && pt.x <= GLOBE_W + 40 && pt.y >= 20 && pt.y <= 430) {
+            if (pt.x >= -40 && pt.x <= GLOBE_W + 40 && pt.y >= 20 && pt.y <= 430) {
               inViewPins.push(iv);
             }
             if (isHover) hoveredInView = iv;

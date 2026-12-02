@@ -5,9 +5,10 @@ use tokio::sync::Mutex;
 
 use hadal_core::auth::{AuthResponse, RemoteCodeResponse, UserMe};
 use hadal_core::{
-    active_slice_for_mode, default_tunnel_dns, find_game_region, AppSettings, Cluster, ConnectSpec,
-    DaemonRequest, DaemonResponse, DaemonStatus, DesktopAppEntry, GamingScanReport, SplitAppStatus,
-    SplitMode, TunnelState, UserLocation, BYPASS_SLICE, DEFAULT_WG_PORT, VPN_SLICE,
+    active_slice_for_mode, default_tunnel_dns, find_game_region, AppSettings, AutoConnectMode,
+    Cluster, ConnectSpec, DaemonRequest, DaemonResponse, DaemonStatus, DesktopAppEntry,
+    GamingScanReport, SplitAppStatus, SplitMode, TunnelState, UserLocation, BYPASS_SLICE,
+    DEFAULT_WG_PORT, VPN_SLICE,
 };
 
 use crate::backend::{
@@ -443,6 +444,43 @@ impl AppController {
             settings.game_only_routing,
         )
         .await
+    }
+
+    /// Execute startup auto-connect according to `AppSettings::auto_connect`.
+    ///
+    /// Returns `Ok(true)` if a connection was established, `Ok(false)` if auto-connect was skipped
+    /// (disabled, logged out, or tunnel already active/locked), and `Err` for transient startup
+    /// failures (daemon not ready yet or network still coming online) so callers can retry.
+    pub async fn run_startup_auto_connect(&self) -> Result<bool, String> {
+        let settings = self.services.settings_split.load_settings();
+        if settings.auto_connect == AutoConnectMode::Off {
+            return Ok(false);
+        }
+        if !self.is_logged_in().await {
+            return Ok(false);
+        }
+
+        let env = self.fetch_envelope().await;
+        if !env.reachable {
+            return Err(env
+                .error
+                .unwrap_or_else(|| "hadald daemon unreachable".to_string()));
+        }
+        if env.status.state != TunnelState::Disconnected {
+            return Ok(false);
+        }
+
+        match settings.auto_connect {
+            AutoConnectMode::Off => Ok(false),
+            AutoConnectMode::LastServer => {
+                self.quick_connect().await?;
+                Ok(true)
+            }
+            AutoConnectMode::GamingBest => {
+                self.gaming_quick_connect().await?;
+                Ok(true)
+            }
+        }
     }
 
     pub async fn get_split_app_statuses(

@@ -19,9 +19,10 @@ use hadald::net::dns::{dot_sni_for_ip, DnsBackend, DnsManager, DnsMode, Resolve1
 use hadald::net::firewall::{render_nftables_script_with_cgroups, FirewallBackend, FirewallSpec};
 use hadald::net::probe::TunnelProber;
 use hadald::net::routing::{
-    build_routing_plan, RoutingBackend, RoutingConfig, BYPASS_FWMARK, CONTROL_FWMARK,
-    ONLY_VPN_FWMARK, PREF_BYPASS_RULE, PREF_CONTROL_RULE, PREF_DNS_RULE, PREF_LAN_SUPPRESS_RULE,
-    PREF_TUNNEL_RULE, HADAL_RT_TABLE,
+    build_probe_routing_plan, build_routing_plan, RoutingBackend, RoutingConfig, BYPASS_FWMARK,
+    CONTROL_FWMARK, HADAL_PROBE_RT_TABLE, HADAL_RT_TABLE, ONLY_VPN_FWMARK, PREF_BYPASS_RULE,
+    PREF_CONTROL_RULE, PREF_DNS_RULE, PREF_LAN_SUPPRESS_RULE, PREF_PROBE_RULE, PREF_TUNNEL_RULE,
+    PROBE_INNER_FWMARK,
 };
 use hadald::net::sock_diag::SockDiagBackend;
 use hadald::net::wireguard::{WgPeerConfig, WgTelemetry, WireGuardBackend, WG_FWMARK};
@@ -53,7 +54,7 @@ impl Drop for TempDir {
     }
 }
 
-type ProbeCall = (String, String, u32);
+type ProbeCall = (String, String, u32, Option<u32>);
 type ExDnsCall = (i32, Vec<(i32, Vec<u8>, u16, &'static str)>);
 type PlainDnsCall = (i32, Vec<(i32, Vec<u8>)>);
 type DomainDnsCall = (i32, Vec<(String, bool)>);
@@ -195,10 +196,11 @@ impl FirewallBackend for RecordingFirewall {
 struct RecordingRouting {
     events: Arc<StdMutex<Vec<String>>>,
     configs: StdMutex<Vec<RoutingConfig>>,
-    host_routes: StdMutex<Vec<(u32, Ipv4Addr)>>,
+    probe_routes: StdMutex<Vec<(u32, Ipv4Addr)>>,
     teardowns: AtomicUsize,
+    probe_teardowns: AtomicUsize,
     fail_configure: AtomicBool,
-    fail_host_route: AtomicBool,
+    fail_probe_route: AtomicBool,
 }
 
 impl RecordingRouting {
@@ -231,16 +233,27 @@ impl RoutingBackend for RecordingRouting {
         })
     }
 
-    fn add_host_route(&self, ifindex: u32, dest: Ipv4Addr) -> BoxFuture<'_, Result<()>> {
+    fn configure_probe_routing(&self, ifindex: u32, dest: Ipv4Addr) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             self.events
                 .lock()
                 .unwrap()
-                .push(format!("routing.host:{dest}"));
-            if self.fail_host_route.load(Ordering::SeqCst) {
-                return Err(HadalError::WireGuard("host route failed".into()));
+                .push(format!("routing.probe:{dest}"));
+            if self.fail_probe_route.load(Ordering::SeqCst) {
+                return Err(HadalError::WireGuard("probe route failed".into()));
             }
-            self.host_routes.lock().unwrap().push((ifindex, dest));
+            self.probe_routes.lock().unwrap().push((ifindex, dest));
+            Ok(())
+        })
+    }
+
+    fn teardown_probe_routing(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async {
+            self.events
+                .lock()
+                .unwrap()
+                .push("routing.probe_teardown".into());
+            self.probe_teardowns.fetch_add(1, Ordering::SeqCst);
             Ok(())
         })
     }
@@ -384,13 +397,14 @@ impl TunnelProber for ControlledProber {
         iface: &'a str,
         target_ip: &'a str,
         count: u32,
+        fwmark: Option<u32>,
     ) -> BoxFuture<'a, Option<PingStats>> {
         let iface = iface.to_string();
         let target = target_ip.to_string();
         Box::pin(async move {
             let call_num = {
                 let mut calls = self.calls.lock().unwrap();
-                calls.push((iface, target.clone(), count));
+                calls.push((iface, target.clone(), count, fwmark));
                 calls.len()
             };
             if self
@@ -692,7 +706,7 @@ async fn set_killswitch_and_split_tunnel_updates_work_across_states() {
 
 #[tokio::test]
 async fn verify_gaming_tunnels_validates_clamps_cleans_up_and_avoids_starvation() {
-    // 1. Not disconnected -> returns empty immediately without creating probe iface
+    // 1. KillswitchLocked -> returns empty immediately without creating probe iface
     let h_busy = Harness::new();
     let ctrl_busy = h_busy.controller();
     ctrl_busy.set_killswitch(true, true, true).await.unwrap();
@@ -715,9 +729,9 @@ async fn verify_gaming_tunnels_validates_clamps_cleans_up_and_avoids_starvation(
     assert!(skipped.is_empty());
     assert!(h_busy.wg.ensured.lock().unwrap().is_empty());
 
-    // 2. Host route error cleans up hadal-probe
+    // 2. Probe route error cleans up hadal-probe and probe routing
     let h_err = Harness::new();
-    h_err.routing.fail_host_route.store(true, Ordering::SeqCst);
+    h_err.routing.fail_probe_route.store(true, Ordering::SeqCst);
     let ctrl_err = h_err.controller();
     let err = ctrl_err
         .verify_gaming_tunnels(
@@ -725,12 +739,17 @@ async fn verify_gaming_tunnels_validates_clamps_cleans_up_and_avoids_starvation(
             "priv".into(),
             "10.14.0.2/16".into(),
             1412,
-            vec![],
+            vec![VerifyTarget {
+                cluster_id: "c1".into(),
+                endpoint_ip: "198.51.100.1".into(),
+                endpoint_port: 51820,
+                pub_key: "pub".into(),
+            }],
             None,
         )
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("host route failed"));
+    assert!(err.to_string().contains("probe route failed"));
     assert!(h_err
         .wg
         .deleted
@@ -738,8 +757,95 @@ async fn verify_gaming_tunnels_validates_clamps_cleans_up_and_avoids_starvation(
         .unwrap()
         .iter()
         .any(|d| d == "hadal-probe"));
+    assert!(h_err.routing.probe_teardowns.load(Ordering::SeqCst) >= 1);
 
-    // 3. Clamping + bad IP/warmup failure skip + concurrent non-starvation & cancellation
+    // 3. Connected (Protected) probing measures active endpoint on hadal-wg and external peers
+    //    on isolated hadal-probe (fwmark=CONTROL_FWMARK, table 51840, scoped probe firewall),
+    //    then tears down probe routing + probe_fw without disturbing hadal-wg.
+    let h_prot = Harness::new();
+    let ctrl_prot = h_prot.controller();
+    ctrl_prot.connect(sample_spec(true)).await.unwrap();
+    let verified_prot = ctrl_prot
+        .verify_gaming_tunnels(
+            "34.1.2.3".into(),
+            "priv".into(),
+            "10.14.0.2/16".into(),
+            1412,
+            vec![
+                VerifyTarget {
+                    cluster_id: "de-fra".into(),
+                    endpoint_ip: "138.199.19.164".into(), // matches active hadal-wg endpoint
+                    endpoint_port: 51820,
+                    pub_key: "server-pub".into(),
+                },
+                VerifyTarget {
+                    cluster_id: "at-vie".into(),
+                    endpoint_ip: "198.51.100.55".into(),
+                    endpoint_port: 51820,
+                    pub_key: "vie-pub".into(),
+                },
+            ],
+            Some(4),
+        )
+        .await
+        .unwrap();
+    assert_eq!(verified_prot.len(), 2);
+    assert_eq!(verified_prot[0].cluster_id, "de-fra");
+    assert_eq!(verified_prot[1].cluster_id, "at-vie");
+    assert_eq!(
+        h_prot.prober.calls.lock().unwrap().as_slice(),
+        &[
+            ("hadal-wg".into(), "34.1.2.3".into(), 4, None),
+            (
+                "hadal-probe".into(),
+                "34.1.2.3".into(),
+                1,
+                Some(PROBE_INNER_FWMARK),
+            ),
+            (
+                "hadal-probe".into(),
+                "34.1.2.3".into(),
+                4,
+                Some(PROBE_INNER_FWMARK),
+            ),
+        ]
+    );
+    // hadal-probe gets /32 host address and CONTROL_FWMARK on WireGuard socket
+    assert!(h_prot
+        .wg
+        .ensured
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(iface, addr, _)| iface == "hadal-probe" && addr == "10.14.0.2/32"));
+    let probe_wg = h_prot
+        .wg
+        .applied_configs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.iface == "hadal-probe")
+        .cloned()
+        .expect("probe wg config applied");
+    assert_eq!(probe_wg.fwmark, CONTROL_FWMARK);
+    assert_eq!(probe_wg.endpoint_ip, Ipv4Addr::new(198, 51, 100, 55));
+    // Firewall had scoped probe allowlist during sweep and restored probe=None on exit
+    {
+        let fw_applied = h_prot.fw.applied.lock().unwrap();
+        assert!(fw_applied.iter().any(|f| {
+            f.tunnel_active
+                && f.probe
+                    .as_ref()
+                    .is_some_and(|p| p.endpoints == vec![(Ipv4Addr::new(198, 51, 100, 55), 51820)])
+        }));
+        assert!(fw_applied.last().unwrap().probe.is_none());
+        assert!(fw_applied.last().unwrap().tunnel_active);
+    }
+    assert_eq!(ctrl_prot.status().await.state, TunnelState::Protected);
+    assert_eq!(h_prot.routing.teardowns.load(Ordering::SeqCst), 0);
+    assert!(h_prot.routing.probe_teardowns.load(Ordering::SeqCst) >= 1);
+
+    // 4. Clamping + bad IP/warmup failure skip + concurrent non-starvation & cancellation
     let h = Harness::new();
     *h.wg.fail_probe_apply_for_ip.lock().unwrap() = Some(Ipv4Addr::new(198, 51, 100, 11));
     *h.prober.fail_on_calls.lock().unwrap() = vec![1, 2]; // target 3 fails both warmup attempts
@@ -811,12 +917,14 @@ async fn verify_gaming_tunnels_validates_clamps_cleans_up_and_avoids_starvation(
     assert_eq!(
         h.prober.calls.lock().unwrap().as_slice(),
         &[
-            ("hadal-probe".into(), "1.1.1.1".into(), 1),
-            ("hadal-probe".into(), "1.1.1.1".into(), 1),
-            ("hadal-probe".into(), "1.1.1.1".into(), 1),
-            ("hadal-probe".into(), "1.1.1.1".into(), 16),
+            ("hadal-probe".into(), "1.1.1.1".into(), 1, Some(PROBE_INNER_FWMARK)),
+            ("hadal-probe".into(), "1.1.1.1".into(), 1, Some(PROBE_INNER_FWMARK)),
+            ("hadal-probe".into(), "1.1.1.1".into(), 1, Some(PROBE_INNER_FWMARK)),
+            ("hadal-probe".into(), "1.1.1.1".into(), 16, Some(PROBE_INNER_FWMARK)),
         ]
     );
+    // Killswitch took effect cleanly with probe allowlist cleared
+    assert!(h.fw.applied.lock().unwrap().last().unwrap().probe.is_none());
 }
 
 #[tokio::test]
@@ -941,6 +1049,7 @@ fn nftables_script_enforces_leak_locks_split_tunnel_and_game_cidrs() {
         split_cgroup_paths: vec![],
         game_only_cidrs: vec![],
         tunnel_active: true,
+        probe: None,
     };
     let script = render_nftables_script_with_cgroups(
         &bypass_spec,
@@ -1089,6 +1198,13 @@ fn routing_plan_handles_off_bypass_only_vpn_and_game_cidrs() {
     })
     .unwrap_err();
     assert!(err.to_string().contains("Invalid game CIDR"));
+
+    let probe_plan = build_probe_routing_plan(Ipv4Addr::new(3, 66, 90, 1));
+    assert_eq!(probe_plan.routes, vec![(Ipv4Addr::new(3, 66, 90, 1), 32)]);
+    assert_eq!(probe_plan.rules.len(), 1);
+    assert_eq!(probe_plan.rules[0].priority, PREF_PROBE_RULE);
+    assert_eq!(probe_plan.rules[0].table, HADAL_PROBE_RT_TABLE);
+    assert_eq!(probe_plan.rules[0].fwmark, Some(PROBE_INNER_FWMARK));
 }
 
 #[derive(Default)]

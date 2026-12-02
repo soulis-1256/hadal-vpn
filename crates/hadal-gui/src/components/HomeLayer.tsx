@@ -9,6 +9,7 @@ import type {
   RouteId,
   UserLocation,
 } from "../types";
+import { Flag } from "./Flag";
 import { MinimizeButton } from "./MinimizeButton";
 
 interface HomeLayerProps {
@@ -75,13 +76,43 @@ export function HomeLayer(props: HomeLayerProps) {
     return props.daemon.reachable ? "Select location" : "No cluster loaded";
   };
 
-  const matchedPingMs = createMemo(() => {
+  const matchedCandidate = createMemo(() => {
     const sel = props.selectedCluster;
     const report = props.gamingReport;
-    if (!sel || !report) return null;
-    const cand = report.candidates.find((c) => c.cluster_id === sel.id);
-    if (!cand) return null;
-    return Math.round(cand.verified_tunnel_ms ?? cand.estimated_total_ms);
+    if (!report || report.candidates.length === 0) return null;
+    const st = status();
+    if (isProtected()) {
+      const activeIp = st.endpoint?.split(":")[0];
+      if (activeIp) {
+        const idx = report.candidates.findIndex((c) => c.endpoint_ip === activeIp);
+        if (idx >= 0) return { cand: report.candidates[idx], rank: idx + 1, report };
+      }
+      if (st.cluster_id) {
+        const idx = report.candidates.findIndex((c) => c.cluster_id === st.cluster_id);
+        if (idx >= 0) return { cand: report.candidates[idx], rank: idx + 1, report };
+      }
+    }
+    if (!sel) return null;
+    const idx = report.candidates.findIndex((c) => c.cluster_id === sel.id);
+    return idx >= 0 ? { cand: report.candidates[idx], rank: idx + 1, report } : null;
+  });
+
+  const isBestGamingRoute = createMemo(
+    () => isProtected() && matchedCandidate()?.rank === 1,
+  );
+
+  const matchedPingMs = createMemo(() => {
+    const match = matchedCandidate();
+    if (!match) return null;
+    return Math.round(match.cand.verified_tunnel_ms ?? match.cand.estimated_total_ms);
+  });
+
+  const matchedDeltaMs = createMemo(() => {
+    const match = matchedCandidate();
+    const baseAvg = match?.report.baseline_direct?.avg_ms;
+    if (!match || baseAvg === undefined) return null;
+    const rtt = match.cand.verified_tunnel_ms ?? match.cand.estimated_total_ms;
+    return Math.round(rtt - baseAvg);
   });
 
   const metaLine = () => {
@@ -93,7 +124,14 @@ export function HomeLayer(props: HomeLayerProps) {
       parts.push(rawName.replace(/\.prod\.surfshark\.com$/i, ""));
     }
     const ping = matchedPingMs();
-    if (ping !== null) parts.push(`${ping}ms`);
+    if (ping !== null) {
+      const delta = isBestGamingRoute() ? matchedDeltaMs() : null;
+      parts.push(
+        delta !== null && delta !== 0
+          ? `${ping}ms (${delta > 0 ? "+" : ""}${delta}ms)`
+          : `${ping}ms`,
+      );
+    }
     if (sel?.load !== null && sel?.load !== undefined) parts.push(`${sel.load}% load`);
     if (isProtected() && st.mtu) parts.push(`MTU ${st.mtu}`);
     if (parts.length === 0) {
@@ -185,7 +223,11 @@ export function HomeLayer(props: HomeLayerProps) {
           aria-label="Select location"
           onClick={() => props.onOpenRoute("locations")}
         >
-          <span class="cc-pill">{props.selectedCluster?.countryCode ?? "--"}</span>
+          <Flag
+            code={props.selectedCluster?.countryCode}
+            title={props.selectedCluster?.country ?? undefined}
+            size="lg"
+          />
           <div class="m">
             <b>{primaryTitle()}</b>
             <small>{metaLine()}</small>

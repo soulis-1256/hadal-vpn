@@ -18,8 +18,8 @@ pub use client::{
 pub use config::{
     daemon_socket_path, default_tunnel_dns, endpoint_for_domain, load_settings, load_settings_from,
     save_settings, save_settings_to, settings_path, settings_path_in, hadal_config_dir,
-    split_host_port_u16, AppSettings, FileSettingsStore, SettingsStore, DEFAULT_SOCKET_PATH,
-    DEFAULT_WG_IFACE, DEFAULT_WG_PORT,
+    split_host_port_u16, AppSettings, AutoConnectMode, FileSettingsStore, SettingsStore,
+    DEFAULT_SOCKET_PATH, DEFAULT_WG_IFACE, DEFAULT_WG_PORT,
 };
 pub use error::{Result, HadalError};
 pub use gaming::{
@@ -28,7 +28,8 @@ pub use gaming::{
     discover_doh_pool_ipv4s_with_http, discover_wan_pmtu, discover_wan_pmtu_with_mark,
     discover_wan_pmtu_with_prober, estimate_fiber_rtt_ms, finalize_gaming_candidates,
     find_game_region, is_special_cluster, is_virtual_cluster, measure_icmp_stats,
-    measure_icmp_stats_on_iface, measure_icmp_stats_with_mark, parse_ping_output,
+    measure_icmp_stats_on_iface, measure_icmp_stats_on_iface_with_mark,
+    measure_icmp_stats_with_mark, parse_ping_output,
     pick_diverse_verify_targets, pick_fastest_ipv4_with_mark, pick_fastest_ipv4_with_prober,
     prepare_connect_target_with, probe_gaming_candidates, probe_gaming_candidates_with,
     recommended_wg_mtu, resolve_fastest_endpoint_ip, resolve_fastest_endpoint_ip_with,

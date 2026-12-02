@@ -19,6 +19,7 @@ export type RouteKind = "home" | "sheet" | "full";
 export type SubPageAnim = "none" | "in" | "back";
 export type SlideDir = "forward" | "backward" | "fade";
 export type TransitionPhase = "idle" | "exiting" | "entering";
+export type GamingRunMode = "idle" | "scan" | "best_scanning" | "best_connecting";
 
 export interface SplitTunnelConfig {
   mode: SplitMode;
@@ -29,7 +30,10 @@ export interface SplitTunnelConfig {
   game_only_cidrs: string[];
 }
 
+export type AutoConnectMode = "off" | "last_server" | "gaming_best";
+
 export interface AppSettings {
+  auto_connect: AutoConnectMode;
   killswitch: boolean;
   ipv6_block: boolean;
   bypass_lan: boolean;

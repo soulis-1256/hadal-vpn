@@ -72,7 +72,7 @@ export function AboutView(props: AboutViewProps) {
           </p>
           <p class="legal-copy">
             <b>Fonts &amp; Icons:</b> Chakra Petch &amp; IBM Plex Mono (OFL-1.1); Lucide icons
-            (ISC).
+            (ISC); country-flag-icons 3x2 SVG flags (MIT).
           </p>
         </div>
       </div>

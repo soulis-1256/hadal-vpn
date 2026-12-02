@@ -309,6 +309,27 @@ describe("globeMath, tiered clusterPins, and fixed-anchor labelLayout invariants
     expect(fra2.ty - fra1.ty).toBeCloseTo(5, 5);
     expect(zur2.tx - zur1.tx).toBeCloseTo(6, 5);
     expect(zur2.ty - zur1.ty).toBeCloseTo(5, 5);
+
+    // 4. Hovering an already-visible label must not shift its position by even 1px
+    const hoveredSolved = solveAndStepLabels(state, {
+      isHome: true,
+      appR: 300,
+      zoom: 3.0,
+      homeHudAlpha: 1,
+      inViewPins: [pan1, pan2],
+      projMap: new Map([[p1.key, pan1], [p2.key, pan2]]),
+      obstacles: [[176 - 4, 205 - 4, 8, 8], [178 - 4, 239 - 4, 8, 8]],
+      wantHoverPin: pan1,
+      cityFontSize: 11.5,
+      padX: 4,
+      padY: 2,
+      lineHeight: 14,
+      measureCityWidth: (city) => city.length * 7,
+      dt: 0.05,
+    });
+    const fraHover = hoveredSolved.drawables.find((d) => d.city === "Frankfurt")!;
+    expect(fraHover.tx).toBeCloseTo(fra2.tx, 5);
+    expect(fraHover.ty).toBeCloseTo(fra2.ty, 5);
   });
 
   it("keeps visible labels on dense 25-pin regions with adjacent 10px twin cities without global collapse", () => {

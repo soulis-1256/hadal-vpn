@@ -6,22 +6,30 @@ use tokio::sync::{watch, Mutex};
 use tracing::{error, info, warn};
 
 use hadal_core::{
-    ConnectSpec, DaemonRequest, DaemonResponse, DaemonStatus, Result, HadalError, SplitMode,
-    SplitTunnelConfig, TunnelState, VerifiedTunnelResult, VerifyTarget,
+    normalize_wg_address, ConnectSpec, DaemonRequest, DaemonResponse, DaemonStatus, HadalError,
+    Result, SplitMode, SplitTunnelConfig, TunnelState, VerifiedTunnelResult, VerifyTarget,
 };
+use ipnet::Ipv4Net;
 
 use super::DaemonBackends;
-use crate::net::firewall::FirewallSpec;
-use crate::net::routing::RoutingConfig;
-use crate::net::wireguard::WgPeerConfig;
+use crate::net::firewall::{FirewallSpec, ProbeFirewallSpec};
+use crate::net::routing::{
+    RoutingConfig, CONTROL_FWMARK, ONLY_VPN_FWMARK, PROBE_INNER_FWMARK,
+};
+use crate::net::wireguard::{WgPeerConfig, WG_FWMARK};
 
 const PROBE_IFACE: &str = "hadal-probe";
+
+fn state_allows_probe(state: TunnelState) -> bool {
+    matches!(state, TunnelState::Disconnected | TunnelState::Protected)
+}
 
 struct DaemonInner {
     iface: String,
     status: DaemonStatus,
     endpoint_ip: Option<Ipv4Addr>,
     endpoint_port: u16,
+    probe_fw: Option<ProbeFirewallSpec>,
 }
 
 impl DaemonInner {
@@ -37,6 +45,7 @@ impl DaemonInner {
             split_cgroup_paths: self.status.split_cgroup_paths.clone(),
             game_only_cidrs: self.status.game_only_cidrs.clone(),
             tunnel_active,
+            probe: self.probe_fw.clone(),
         }
     }
 
@@ -77,6 +86,7 @@ impl DaemonController {
                 },
                 endpoint_ip: None,
                 endpoint_port: 51820,
+                probe_fw: None,
             })),
             probe_lock: Arc::new(Mutex::new(())),
             probe_cancelled: Arc::new(AtomicBool::new(false)),
@@ -110,6 +120,7 @@ impl DaemonController {
 
         guard.status.state = TunnelState::Connecting;
         guard.status.last_error = None;
+        guard.probe_fw = None;
         guard.status.killswitch = spec.killswitch;
         guard.status.ipv6_block = spec.ipv6_block;
         guard.status.bypass_lan = spec.bypass_lan;
@@ -162,6 +173,7 @@ impl DaemonController {
                 endpoint_port: spec.endpoint_port,
                 allowed_cidrs: spec.game_only_cidrs.clone(),
                 dns_ips: dns_ips.clone(),
+                fwmark: WG_FWMARK,
             })?;
             Ok(())
         }
@@ -211,6 +223,7 @@ impl DaemonController {
     pub async fn disconnect(&self, keep_killswitch: bool) -> Result<DaemonStatus> {
         self.probe_cancelled.store(true, Ordering::SeqCst);
         let mut guard = self.state.lock().await;
+        guard.probe_fw = None;
         let iface = guard.iface.clone();
         self.cleanup_tunnel_only_locked(&iface).await;
         guard.clear_tunnel_metadata();
@@ -241,6 +254,9 @@ impl DaemonController {
             self.probe_cancelled.store(true, Ordering::SeqCst);
         }
         let mut guard = self.state.lock().await;
+        if enabled {
+            guard.probe_fw = None;
+        }
         guard.status.killswitch = enabled;
         guard.status.ipv6_block = ipv6_block;
         guard.status.bypass_lan = bypass_lan;
@@ -315,8 +331,11 @@ impl DaemonController {
         targets: Vec<VerifyTarget>,
         samples: Option<u32>,
     ) -> Result<Vec<VerifiedTunnelResult>> {
-        if self.state.lock().await.status.state != TunnelState::Disconnected {
-            return Ok(Vec::new());
+        {
+            let guard = self.state.lock().await;
+            if !state_allows_probe(guard.status.state) {
+                return Ok(Vec::new());
+            }
         }
         let target_ipv4: Ipv4Addr = target_ip.parse().map_err(|e| {
             HadalError::WireGuard(format!("Invalid probe target IP '{target_ip}': {e}"))
@@ -324,80 +343,67 @@ impl DaemonController {
         let sample_count = samples.unwrap_or(4).clamp(2, 16);
 
         let _probe_guard = self.probe_lock.lock().await;
-        if self.state.lock().await.status.state != TunnelState::Disconnected {
-            return Ok(Vec::new());
-        }
+        let (
+            initial_state,
+            active_iface,
+            active_endpoint_ip,
+            active_split_mode,
+            active_game_cidrs,
+        ) = {
+            let guard = self.state.lock().await;
+            if !state_allows_probe(guard.status.state) {
+                return Ok(Vec::new());
+            }
+            (
+                guard.status.state,
+                guard.iface.clone(),
+                guard.endpoint_ip,
+                guard.status.split_mode,
+                guard.status.game_only_cidrs.clone(),
+            )
+        };
         self.probe_cancelled.store(false, Ordering::SeqCst);
 
-        let _ = self.backends.wg.delete_interface(PROBE_IFACE).await;
-        let ifindex = self
-            .backends
-            .wg
-            .ensure_interface(PROBE_IFACE, &address, mtu)
-            .await?;
+        let mut active_targets = Vec::new();
+        let mut external_targets = Vec::new();
+        for target in targets.into_iter().take(16) {
+            let Ok(ep_ip) = target.endpoint_ip.parse::<Ipv4Addr>() else {
+                continue;
+            };
+            if initial_state == TunnelState::Protected && active_endpoint_ip == Some(ep_ip) {
+                active_targets.push(target);
+            } else {
+                external_targets.push((target, ep_ip));
+            }
+        }
 
-        let probe_res: Result<Vec<VerifiedTunnelResult>> = async {
-            self.backends
-                .routing
-                .add_host_route(ifindex, target_ipv4)
-                .await?;
+        let dst = target_ipv4.to_string();
+        let mut results = Vec::new();
 
-            let allowed = vec![format!("{target_ipv4}/32")];
-            let dst = target_ipv4.to_string();
-            let mut results = Vec::new();
-            for target in targets.into_iter().take(16) {
+        // Measure any candidate matching the live active tunnel directly on `hadal-wg` so we never
+        // send a duplicate WireGuard handshake to the same server IP.
+        let active_covers_target = active_game_cidrs.is_empty()
+            || active_game_cidrs
+                .iter()
+                .filter_map(|c| c.parse::<Ipv4Net>().ok())
+                .any(|net| net.contains(&target_ipv4));
+        let active_probe_fwmark =
+            if active_game_cidrs.is_empty() && active_split_mode == SplitMode::OnlyVpn {
+                Some(ONLY_VPN_FWMARK)
+            } else {
+                None
+            };
+        if active_covers_target {
+            for target in active_targets {
                 if self.probe_cancelled.load(Ordering::SeqCst)
-                    || self.state.lock().await.status.state != TunnelState::Disconnected
+                    || !state_allows_probe(self.state.lock().await.status.state)
                 {
-                    break;
+                    return Ok(results);
                 }
-                let Ok(ep_ip) = target.endpoint_ip.parse::<Ipv4Addr>() else {
-                    continue;
-                };
-                if self
-                    .backends
-                    .wg
-                    .apply_config(&WgPeerConfig {
-                        iface: PROBE_IFACE.to_string(),
-                        priv_key_b64: priv_key.clone(),
-                        peer_pub_key_b64: target.pub_key.clone(),
-                        endpoint_ip: ep_ip,
-                        endpoint_port: target.endpoint_port,
-                        allowed_cidrs: allowed.clone(),
-                        dns_ips: Vec::new(),
-                    })
-                    .is_err()
-                {
-                    continue;
-                }
-
-                // Complete Noise handshake with 1 warmup echo before taking steady-state samples.
-                let warmup_ok = self
-                    .backends
-                    .prober
-                    .measure_icmp_on_iface(PROBE_IFACE, &dst, 1)
-                    .await
-                    .is_some()
-                    || self
-                        .backends
-                        .prober
-                        .measure_icmp_on_iface(PROBE_IFACE, &dst, 1)
-                        .await
-                        .is_some();
-                if !warmup_ok {
-                    continue;
-                }
-
-                if self.probe_cancelled.load(Ordering::SeqCst)
-                    || self.state.lock().await.status.state != TunnelState::Disconnected
-                {
-                    break;
-                }
-
                 if let Some(st) = self
                     .backends
                     .prober
-                    .measure_icmp_on_iface(PROBE_IFACE, &dst, sample_count)
+                    .measure_icmp_on_iface(&active_iface, &dst, sample_count, active_probe_fwmark)
                     .await
                 {
                     results.push(VerifiedTunnelResult {
@@ -410,12 +416,141 @@ impl DaemonController {
                     });
                 }
             }
-            Ok(results)
+        }
+
+        if external_targets.is_empty() || self.probe_cancelled.load(Ordering::SeqCst) {
+            return Ok(results);
+        }
+
+        let mut probe_endpoints: Vec<(Ipv4Addr, u16)> = Vec::new();
+        for (target, ep_ip) in &external_targets {
+            let pair = (*ep_ip, target.endpoint_port);
+            if !probe_endpoints.contains(&pair) {
+                probe_endpoints.push(pair);
+            }
+        }
+
+        // Always use a /32 host address on `hadal-probe` so creating it never injects a
+        // duplicate subnet route into `table main` while `hadal-wg` is connected.
+        let probe_address = normalize_wg_address(&address);
+        let _ = self.backends.routing.teardown_probe_routing().await;
+        let _ = self.backends.wg.delete_interface(PROBE_IFACE).await;
+        let ifindex = self
+            .backends
+            .wg
+            .ensure_interface(PROBE_IFACE, &probe_address, mtu)
+            .await?;
+
+        let probe_res: Result<()> = async {
+            self.backends
+                .routing
+                .configure_probe_routing(ifindex, target_ipv4)
+                .await?;
+
+            {
+                let mut guard = self.state.lock().await;
+                if self.probe_cancelled.load(Ordering::SeqCst)
+                    || !state_allows_probe(guard.status.state)
+                {
+                    return Ok(());
+                }
+                guard.probe_fw = Some(ProbeFirewallSpec {
+                    probe_iface: PROBE_IFACE.to_string(),
+                    endpoints: probe_endpoints,
+                });
+                let tunnel_active = guard.status.state == TunnelState::Protected;
+                self.backends
+                    .firewall
+                    .apply_firewall(&guard.firewall_spec(tunnel_active))?;
+            }
+
+            let allowed = vec![format!("{target_ipv4}/32")];
+            for (target, ep_ip) in external_targets {
+                if self.probe_cancelled.load(Ordering::SeqCst)
+                    || !state_allows_probe(self.state.lock().await.status.state)
+                {
+                    break;
+                }
+                if self
+                    .backends
+                    .wg
+                    .apply_config(&WgPeerConfig {
+                        iface: PROBE_IFACE.to_string(),
+                        priv_key_b64: priv_key.clone(),
+                        peer_pub_key_b64: target.pub_key.clone(),
+                        endpoint_ip: ep_ip,
+                        endpoint_port: target.endpoint_port,
+                        allowed_cidrs: allowed.clone(),
+                        dns_ips: Vec::new(),
+                        fwmark: CONTROL_FWMARK,
+                    })
+                    .is_err()
+                {
+                    continue;
+                }
+
+                // Complete Noise handshake with 1 warmup echo before taking steady-state samples.
+                let warmup_ok = self
+                    .backends
+                    .prober
+                    .measure_icmp_on_iface(PROBE_IFACE, &dst, 1, Some(PROBE_INNER_FWMARK))
+                    .await
+                    .is_some()
+                    || self
+                        .backends
+                        .prober
+                        .measure_icmp_on_iface(PROBE_IFACE, &dst, 1, Some(PROBE_INNER_FWMARK))
+                        .await
+                        .is_some();
+                if !warmup_ok {
+                    continue;
+                }
+
+                if self.probe_cancelled.load(Ordering::SeqCst)
+                    || !state_allows_probe(self.state.lock().await.status.state)
+                {
+                    break;
+                }
+
+                if let Some(st) = self
+                    .backends
+                    .prober
+                    .measure_icmp_on_iface(
+                        PROBE_IFACE,
+                        &dst,
+                        sample_count,
+                        Some(PROBE_INNER_FWMARK),
+                    )
+                    .await
+                {
+                    results.push(VerifiedTunnelResult {
+                        cluster_id: target.cluster_id,
+                        endpoint_ip: target.endpoint_ip,
+                        min_ms: st.min_ms,
+                        avg_ms: st.avg_ms,
+                        mdev_ms: st.mdev_ms,
+                        loss_pct: st.loss_pct,
+                    });
+                }
+            }
+            Ok(())
         }
         .await;
 
+        let _ = self.backends.routing.teardown_probe_routing().await;
         let _ = self.backends.wg.delete_interface(PROBE_IFACE).await;
-        probe_res
+        {
+            let mut guard = self.state.lock().await;
+            if guard.probe_fw.take().is_some() {
+                let tunnel_active = guard.status.state == TunnelState::Protected;
+                let _ = self
+                    .backends
+                    .firewall
+                    .apply_firewall(&guard.firewall_spec(tunnel_active));
+            }
+        }
+        probe_res?;
+        Ok(results)
     }
 
     pub async fn dispatch_request(
@@ -550,6 +685,8 @@ impl DaemonController {
 
         if guard.status.state == TunnelState::Protected && !iface_exists {
             warn!("Interface {} disappeared unexpectedly!", guard.iface);
+            self.probe_cancelled.store(true, Ordering::SeqCst);
+            guard.probe_fw = None;
             let _ = self.backends.dns.revert_dns(None).await;
             let _ = self.backends.routing.teardown_routing().await;
             guard.clear_tunnel_metadata();
@@ -664,7 +801,10 @@ mod tests {
                 Ok(())
             })
         }
-        fn add_host_route(&self, _ifindex: u32, _dest: Ipv4Addr) -> BoxFuture<'_, Result<()>> {
+        fn configure_probe_routing(&self, _ifindex: u32, _dest: Ipv4Addr) -> BoxFuture<'_, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn teardown_probe_routing(&self) -> BoxFuture<'_, Result<()>> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -719,7 +859,13 @@ mod tests {
         delay_ms: u64,
     }
     impl TunnelProber for SlowProber {
-        fn measure_icmp_on_iface<'a>(&'a self, _iface: &'a str, target_ip: &'a str, _count: u32) -> BoxFuture<'a, Option<PingStats>> {
+        fn measure_icmp_on_iface<'a>(
+            &'a self,
+            _iface: &'a str,
+            target_ip: &'a str,
+            _count: u32,
+            _fwmark: Option<u32>,
+        ) -> BoxFuture<'a, Option<PingStats>> {
             let target = target_ip.to_string();
             let d = self.delay_ms;
             Box::pin(async move {
