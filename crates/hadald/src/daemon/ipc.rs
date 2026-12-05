@@ -110,7 +110,7 @@ mod tests {
         fn http_fetch<'a>(&'a self, _m: &'a str, _u: &'a str, _h: &'a [(String, String)], _b: Option<Vec<u8>>) -> BoxFuture<'a, Result<(u16, Vec<u8>)>> { Box::pin(async { Ok((200, Vec::new())) }) }
         fn prepare_endpoint<'a>(&'a self, _d: &'a str, _p: bool) -> BoxFuture<'a, Result<(String, Option<u16>)>> { Box::pin(async { Ok(("1.2.3.4".into(), None)) }) }
         fn probe_wan_gaming<'a>(&'a self, _t: &'a str, _d: &'a [String]) -> BoxFuture<'a, Result<WanGamingProbe>> {
-            Box::pin(async { Ok(WanGamingProbe { baseline_direct: None, wan_pmtu: 1492, game_cidrs: vec![], endpoints: vec![] }) })
+            Box::pin(async { Ok(WanGamingProbe { resolved_target_ip: None, baseline_direct: None, wan_pmtu: 1492, game_cidrs: vec![], endpoints: vec![] }) })
         }
     }
     struct NoopProber;

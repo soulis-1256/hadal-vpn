@@ -12,8 +12,8 @@ use crate::gaming::probe::{
     discover_wan_pmtu_with_prober, probe_gaming_candidates_with, SystemNetworkProber,
 };
 use crate::gaming::selection::{
-    finalize_gaming_candidates, pick_diverse_verify_targets, select_candidate_clusters,
-    sort_gaming_candidates,
+    finalize_gaming_candidates, pick_diverse_verify_targets, pick_pass2_finalists,
+    select_candidate_clusters, sort_gaming_candidates,
 };
 use crate::gaming::traits::{DohTransport, NetworkProber};
 use crate::gaming::types::{
@@ -232,16 +232,6 @@ pub async fn scan_gaming_with_deps(
         .filter(|s| s.state == TunnelState::Protected)
         .and_then(|s| s.location.clone().or_else(|| s.country.clone()));
 
-    let tunnel_target = target_host.clone();
-    let tunnel_prober = prober.clone();
-    let tunnel_probe_task = if is_protected {
-        Some(tokio::task::spawn_blocking(move || {
-            tunnel_prober.measure_icmp(&tunnel_target, 4, None, None)
-        }))
-    } else {
-        None
-    };
-
     let resp = daemon
         .send(&DaemonRequest::ProbeWanGaming {
             target_host: target_host.clone(),
@@ -269,9 +259,27 @@ pub async fn scan_gaming_with_deps(
         }
     };
 
-    let active_tunnel_ping = match tunnel_probe_task {
-        Some(handle) => handle.await.ok().flatten(),
-        None => None,
+    // Measure the active tunnel against the exact same pinned target IP returned by WAN probing
+    // (falling back to target_host if an older daemon omitted resolved_target_ip).
+    let active_tunnel_ping = if is_protected {
+        let pinned_target = probe.resolved_target_ip.clone();
+        let display_target = target_host.clone();
+        let tunnel_prober = prober.clone();
+        tokio::task::spawn_blocking(move || {
+            pinned_target
+                .as_deref()
+                .and_then(|ip| {
+                    let mut st = tunnel_prober.measure_icmp(ip, 4, None, None)?;
+                    st.target = display_target.clone();
+                    Some(st)
+                })
+                .or_else(|| tunnel_prober.measure_icmp(&display_target, 4, None, None))
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
     };
 
     let mut candidates: Vec<EndpointCandidate> = probe
@@ -293,6 +301,7 @@ pub async fn scan_gaming_with_deps(
         game_id: game_id.to_string(),
         region_id: region_id.to_string(),
         target_host,
+        resolved_target_ip: probe.resolved_target_ip,
         baseline_direct: probe.baseline_direct,
         active_tunnel_ping,
         active_tunnel_label: active_label,
@@ -370,10 +379,22 @@ pub async fn verify_top_candidates_with(
         return;
     }
 
-    let host = strip_host_port(&report.target_host);
-    let resolved = discover_doh_ipv4s_with(doh, &host, 443).await;
-    let Some(target_ip) = resolved.first().map(|s| s.ip().to_string()) else {
-        return;
+    let target_ip = if let Some(pinned) = report.resolved_target_ip.clone() {
+        pinned
+    } else {
+        let host = strip_host_port(&report.target_host);
+        let mut resolved: Vec<std::net::Ipv4Addr> = discover_doh_ipv4s_with(doh, &host, 443)
+            .await
+            .into_iter()
+            .map(|s| *s.ip())
+            .collect();
+        resolved.sort();
+        resolved.dedup();
+        let Some(first) = resolved.first().map(ToString::to_string) else {
+            return;
+        };
+        report.resolved_target_ip = Some(first.clone());
+        first
     };
 
     let Ok(wg_key) = registrar.ensure_wireguard_key(keys).await else {
@@ -394,14 +415,9 @@ pub async fn verify_top_candidates_with(
         return;
     }
 
-    // Pass 2: Confirm top 3 reachable winners with deeper steady-state sampling
-    let finalist_cands: Vec<EndpointCandidate> = report
-        .candidates
-        .iter()
-        .filter(|c| c.verified_tunnel_ms.is_some() && c.verified_loss_pct.unwrap_or(0.0) < 100.0)
-        .take(3)
-        .cloned()
-        .collect();
+    // Pass 2: Confirm top 3 reachable winners with deeper steady-state sampling, plus up to 1
+    // fast unverified sibling IP from each of the top 2 winning /16 subnets to beat per-IP ECMP.
+    let finalist_cands = pick_pass2_finalists(&report.candidates, 3, 2);
     let finalist_targets = build_verify_targets(&finalist_cands, clusters);
     if !finalist_targets.is_empty() {
         let _ = run_verify_pass(

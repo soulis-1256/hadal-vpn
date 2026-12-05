@@ -167,6 +167,7 @@ export interface GamingScanReport {
   game_id: string;
   region_id: string;
   target_host: string;
+  resolved_target_ip?: string | null;
   baseline_direct: PingStats | null;
   active_tunnel_ping?: PingStats | null;
   active_tunnel_label?: string | null;

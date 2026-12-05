@@ -366,6 +366,7 @@ impl ControlBackend for RecordingControl {
         let domain_count = domains.len();
         Box::pin(async move {
             Ok(WanGamingProbe {
+                resolved_target_ip: Some("3.66.90.29".into()),
                 baseline_direct: Some(PingStats {
                     target: target_host,
                     min_ms: 14.0,

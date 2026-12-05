@@ -190,6 +190,7 @@ pub trait DaemonBridge: Send + Sync {
         game_id: &'a str,
         region_id: &'a str,
         custom_host: Option<&'a str>,
+        user_coords: Option<(f64, f64)>,
     ) -> BoxFuture<'a, Result<GamingScanReport, String>>;
 }
 
@@ -269,6 +270,7 @@ impl DaemonBridge for UnixDaemonBridge {
         game_id: &'a str,
         region_id: &'a str,
         custom_host: Option<&'a str>,
+        user_coords: Option<(f64, f64)>,
     ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
         Box::pin(async move {
             let sock = self.socket_path();
@@ -278,7 +280,7 @@ impl DaemonBridge for UnixDaemonBridge {
                 game_id,
                 region_id,
                 custom_host,
-                None,
+                user_coords,
                 Some(self.client.as_ref()),
             )
             .await

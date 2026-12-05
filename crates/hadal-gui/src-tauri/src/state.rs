@@ -5,10 +5,10 @@ use tokio::sync::Mutex;
 
 use hadal_core::auth::{AuthResponse, RemoteCodeResponse, UserMe};
 use hadal_core::{
-    active_slice_for_mode, default_tunnel_dns, find_game_region, AppSettings, AutoConnectMode,
-    Cluster, ConnectSpec, DaemonRequest, DaemonResponse, DaemonStatus, DesktopAppEntry,
-    GamingScanReport, SplitAppStatus, SplitMode, TunnelState, UserLocation, BYPASS_SLICE,
-    DEFAULT_WG_PORT, VPN_SLICE,
+    active_slice_for_mode, default_tunnel_dns, find_game_region, infer_user_coords, AppSettings,
+    AutoConnectMode, Cluster, ConnectSpec, DaemonRequest, DaemonResponse, DaemonStatus,
+    DesktopAppEntry, GamingScanReport, SplitAppStatus, SplitMode, TunnelState, UserLocation,
+    BYPASS_SLICE, DEFAULT_USER_LOCATION_URL, DEFAULT_WG_PORT, VPN_SLICE,
 };
 
 use crate::backend::{
@@ -38,6 +38,7 @@ pub struct AppServices {
 pub struct AppController {
     services: AppServices,
     clusters_cache: Mutex<Vec<Cluster>>,
+    unsecured_location_cache: Mutex<Option<UserLocation>>,
     notifier: Mutex<ConnectionNotifier>,
     prev_poll_key: Mutex<String>,
 }
@@ -47,6 +48,7 @@ impl AppController {
         Self {
             services,
             clusters_cache: Mutex::new(Vec::new()),
+            unsecured_location_cache: Mutex::new(None),
             notifier: Mutex::new(ConnectionNotifier::default()),
             prev_poll_key: Mutex::new(String::new()),
         }
@@ -103,7 +105,58 @@ impl AppController {
     }
 
     pub async fn get_user_location(&self) -> Result<UserLocation, String> {
-        self.services.account.get_user_location().await
+        let loc = self.services.account.get_user_location().await?;
+        if !loc.secured {
+            *self.unsecured_location_cache.lock().await = Some(loc.clone());
+        }
+        Ok(loc)
+    }
+
+    async fn resolve_wan_user_coords(&self, clusters: &[Cluster]) -> Option<(f64, f64)> {
+        if let Some(cached) = self.unsecured_location_cache.lock().await.clone() {
+            if let Some(coords) = infer_user_coords(&cached, clusters) {
+                return Some(coords);
+            }
+        }
+
+        let daemon_state = self
+            .services
+            .daemon
+            .query_status()
+            .await
+            .ok()
+            .map(|s| s.state);
+
+        if matches!(
+            daemon_state,
+            Some(TunnelState::Protected | TunnelState::KillswitchLocked)
+        ) {
+            if let Ok(DaemonResponse::Http {
+                status: 200..=299,
+                body,
+            }) = self
+                .services
+                .daemon
+                .send(DaemonRequest::ControlHttp {
+                    method: "GET".into(),
+                    url: DEFAULT_USER_LOCATION_URL.into(),
+                    headers: Vec::new(),
+                    body: None,
+                })
+                .await
+            {
+                if let Ok(loc) = serde_json::from_slice::<UserLocation>(&body) {
+                    if !loc.secured {
+                        *self.unsecured_location_cache.lock().await = Some(loc.clone());
+                        return infer_user_coords(&loc, clusters);
+                    }
+                }
+            }
+            return None;
+        }
+
+        let loc = self.get_user_location().await.ok()?;
+        infer_user_coords(&loc, clusters)
     }
 
     pub async fn fetch_envelope(&self) -> DaemonEnvelope {
@@ -379,11 +432,12 @@ impl AppController {
         custom_host: Option<&str>,
     ) -> Result<(Vec<Cluster>, GamingScanReport), String> {
         let clusters = self.resolve_clusters(false).await?;
+        let user_coords = self.resolve_wan_user_coords(&clusters).await;
         let host_opt = custom_host.map(str::trim).filter(|s| !s.is_empty());
         let report = self
             .services
             .daemon
-            .scan_gaming(&clusters, game_id, region_id, host_opt)
+            .scan_gaming(&clusters, game_id, region_id, host_opt, user_coords)
             .await?;
         Ok((clusters, report))
     }
@@ -701,7 +755,14 @@ mod tests {
         fn prepare_connect_target<'a>(&'a self, _d: &'a str, _a: bool, _m: Option<u16>, _e: Option<&'a str>, _mo: Option<u16>) -> BoxFuture<'a, Result<(String, u16, u16), String>> {
             Box::pin(async { Ok(("192.0.2.1".into(), 51820, 1412)) })
         }
-        fn scan_gaming<'a>(&'a self, _c: &'a [Cluster], _g: &'a str, _r: &'a str, _ch: Option<&'a str>) -> BoxFuture<'a, Result<GamingScanReport, String>> {
+        fn scan_gaming<'a>(
+            &'a self,
+            _c: &'a [Cluster],
+            _g: &'a str,
+            _r: &'a str,
+            _ch: Option<&'a str>,
+            _uc: Option<(f64, f64)>,
+        ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
             Box::pin(async { Err("unused".into()) })
         }
     }

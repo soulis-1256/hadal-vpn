@@ -181,7 +181,7 @@ impl ControlPlane {
             .unwrap_or(target_host)
             .trim()
             .to_string();
-        let target_ips: Vec<Ipv4Addr> = if let Ok(ip) = host_clean.parse::<Ipv4Addr>() {
+        let mut target_ips: Vec<Ipv4Addr> = if let Ok(ip) = host_clean.parse::<Ipv4Addr>() {
             vec![ip]
         } else {
             discover_doh_ipv4s_with_http(&self.doh_client, &host_clean, 443, false)
@@ -190,6 +190,8 @@ impl ControlPlane {
                 .map(|s| *s.ip())
                 .collect()
         };
+        target_ips.sort();
+        target_ips.dedup();
 
         let mut doh_tasks = Vec::with_capacity(domains.len());
         for dom in domains {
@@ -203,16 +205,26 @@ impl ControlPlane {
             }));
         }
 
-        let target_ip_str = target_ips.first().map(|ip| ip.to_string());
+        let target_ips_for_baseline = target_ips.clone();
         let display_target = target_host.to_string();
         let baseline_task = tokio::task::spawn_blocking(move || {
-            let baseline = target_ip_str.and_then(|ip_str| {
+            let pinned_ip = if target_ips_for_baseline.len() > 1 {
+                Some(pick_fastest_ipv4_with_mark(
+                    &target_ips_for_baseline,
+                    Some(CONTROL_FWMARK),
+                ))
+                .filter(|ip| !ip.is_unspecified())
+            } else {
+                target_ips_for_baseline.first().copied()
+            };
+            let baseline = pinned_ip.and_then(|ip| {
+                let ip_str = ip.to_string();
                 let mut stats = measure_icmp_stats_with_mark(&ip_str, 5, Some(CONTROL_FWMARK))?;
                 stats.target = display_target;
                 Some(stats)
             });
             let pmtu = discover_wan_pmtu_with_mark("1.1.1.1", Some(CONTROL_FWMARK));
-            (baseline, pmtu)
+            (pinned_ip.map(|ip| ip.to_string()), baseline, pmtu)
         });
 
         let mut probe_items: Vec<(String, Ipv4Addr)> = Vec::new();
@@ -254,11 +266,12 @@ impl ControlPlane {
             }
         }
 
-        let (baseline_direct, wan_pmtu) = baseline_task
+        let (resolved_target_ip, baseline_direct, wan_pmtu) = baseline_task
             .await
             .map_err(|e| HadalError::Custom(format!("WAN baseline join error: {e}")))?;
 
         Ok(WanGamingProbe {
+            resolved_target_ip,
             baseline_direct,
             wan_pmtu,
             game_cidrs: cidrs_from_ipv4s(&target_ips),

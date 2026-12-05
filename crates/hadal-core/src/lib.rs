@@ -13,7 +13,7 @@ pub mod wireguard;
 pub use auth::{jwt_is_expired, jwt_is_expired_at, FileSessionStore, Session, SessionStore};
 pub use client::{
     HttpRequest, HttpResponse, HttpTransport, KeyRegistrar, ReqwestHttpTransport, HadalApi,
-    HadalClient,
+    HadalClient, DEFAULT_USER_LOCATION_URL,
 };
 pub use config::{
     daemon_socket_path, default_tunnel_dns, endpoint_for_domain, load_settings, load_settings_from,
@@ -27,7 +27,8 @@ pub use gaming::{
     discover_doh_ipv4s_with, discover_doh_ipv4s_with_http, discover_doh_pool_ipv4s_with,
     discover_doh_pool_ipv4s_with_http, discover_wan_pmtu, discover_wan_pmtu_with_mark,
     discover_wan_pmtu_with_prober, estimate_fiber_rtt_ms, finalize_gaming_candidates,
-    find_game_region, is_special_cluster, is_virtual_cluster, measure_icmp_stats,
+    find_game_region, infer_user_coords, is_special_cluster, is_virtual_cluster,
+    measure_icmp_stats,
     measure_icmp_stats_on_iface, measure_icmp_stats_on_iface_with_mark,
     measure_icmp_stats_with_mark, parse_ping_output,
     pick_diverse_verify_targets, pick_fastest_ipv4_with_mark, pick_fastest_ipv4_with_prober,
@@ -45,7 +46,7 @@ pub use ipc::{
     WanGamingProbe,
 };
 pub use platform::{BoxFuture, Clock, Sleeper, SystemClock, TokioSleeper};
-pub use servers::{Cluster, Coordinates, UserLocation};
+pub use servers::{fetch_wan_user_location_via_daemon, Cluster, Coordinates, UserLocation};
 pub use split_tunnel::{
     active_slice_for_mode, app_statuses, discover_desktop_apps, ensure_user_slice_dir,
     find_app_pids, launch_app_in_slice, move_app_to_slice, reconcile_split_slices,

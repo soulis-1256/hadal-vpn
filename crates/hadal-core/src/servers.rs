@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::client::HadalClient;
+use crate::client::{HadalClient, DEFAULT_USER_LOCATION_URL};
 use crate::error::{Result, HadalError};
+use crate::ipc::{DaemonClient, DaemonRequest, DaemonResponse};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Coordinates {
@@ -99,4 +100,25 @@ impl HadalClient {
 
         Err(last_err.unwrap_or_else(|| HadalError::Custom("Failed to fetch user location".into())))
     }
+}
+
+/// Fetch the user's real ISP [`UserLocation`] over WAN via `hadald`'s `ControlHttp`
+/// (`SO_MARK = CONTROL_FWMARK`), bypassing any active WireGuard tunnel or killswitch lock.
+pub async fn fetch_wan_user_location_via_daemon(daemon: &dyn DaemonClient) -> Option<UserLocation> {
+    let DaemonResponse::Http {
+        status: 200..=299,
+        body,
+    } = daemon
+        .send(&DaemonRequest::ControlHttp {
+            method: "GET".into(),
+            url: DEFAULT_USER_LOCATION_URL.into(),
+            headers: Vec::new(),
+            body: None,
+        })
+        .await
+        .ok()?
+    else {
+        return None;
+    };
+    serde_json::from_slice::<UserLocation>(&body).ok()
 }

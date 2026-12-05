@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use crate::config::DEFAULT_WG_PORT;
 use crate::error::{Result, HadalError};
 use crate::gaming::doh::{
-    discover_doh_pool_ipv4s_with, ReqwestDohTransport, MAX_PROBED_IPS_PER_CLUSTER,
+    discover_doh_ipv4s_with, discover_doh_pool_ipv4s_with, ReqwestDohTransport,
+    MAX_PROBED_IPS_PER_CLUSTER,
 };
 use crate::gaming::selection::{select_candidate_clusters, sort_gaming_candidates};
 use crate::gaming::traits::{DohTransport, NetworkProber};
@@ -185,7 +186,7 @@ pub fn pick_fastest_ipv4_with_prober(
     let mut best_ms = f64::INFINITY;
     for (ip, min_ms) in measured {
         if let Some(ms) = min_ms {
-            if ms < best_ms {
+            if ms < best_ms || (ms == best_ms && ip < best) {
                 best_ms = ms;
                 best = ip;
             }
@@ -275,14 +276,14 @@ pub async fn probe_gaming_candidates_with(
     let (target_host, target_coords) = resolve_gaming_target(game_id, region_id, custom_host)?;
     let selected = select_candidate_clusters(clusters, user_coords, target_coords, 12);
 
-    let target_clone = target_host.clone();
-    let baseline_prober = prober.clone();
-    let baseline_task = tokio::task::spawn_blocking(move || {
-        let baseline = baseline_prober.measure_icmp(&target_clone, 5, None, None);
-        let pmtu = discover_wan_pmtu_with_prober("1.1.1.1", None, baseline_prober.as_ref());
-        let cidrs = resolve_game_cidrs_with_prober(&target_clone, baseline_prober.as_ref());
-        (baseline, pmtu, cidrs)
-    });
+    // Resolve target IPv4 pool once so baseline_direct, game_cidrs, and Stage-2 tunnel
+    // verification all measure the exact same pinned target IPv4 address.
+    let target_host_clean = strip_host_port(&target_host);
+    let target_doh_task = {
+        let doh_clone = doh.clone();
+        let host_clone = target_host_clean.clone();
+        tokio::spawn(async move { discover_doh_ipv4s_with(doh_clone, &host_clone, 443).await })
+    };
 
     let mut doh_tasks = Vec::new();
     for cluster in &selected {
@@ -296,10 +297,43 @@ pub async fn probe_gaming_candidates_with(
         }));
     }
 
-    let (baseline_direct, wan_pmtu, game_cidrs) = baseline_task
+    let doh_target_ips: Vec<Ipv4Addr> = target_doh_task
         .await
-        .map_err(|e| HadalError::Custom(format!("Baseline task failed: {e}")))?;
-    let recommended_mtu = recommended_wg_mtu(wan_pmtu);
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| *s.ip())
+        .collect();
+
+    let target_display = target_host.clone();
+    let target_clean_clone = target_host_clean.clone();
+    let baseline_prober = prober.clone();
+    let baseline_task = tokio::task::spawn_blocking(move || {
+        let mut target_ips = doh_target_ips;
+        for ip in baseline_prober.resolve_ipv4s(&target_clean_clone) {
+            if !target_ips.contains(&ip) {
+                target_ips.push(ip);
+            }
+        }
+        target_ips.sort();
+
+        let pinned_ip = if target_ips.len() > 1 {
+            pick_fastest_ipv4_with_prober(&target_ips, None, baseline_prober.as_ref())
+        } else {
+            target_ips.first().copied()
+        };
+
+        let baseline = pinned_ip
+            .and_then(|ip| {
+                let mut stats = baseline_prober.measure_icmp(&ip.to_string(), 5, None, None)?;
+                stats.target = target_display.clone();
+                Some(stats)
+            })
+            .or_else(|| baseline_prober.measure_icmp(&target_display, 5, None, None));
+
+        let pmtu = discover_wan_pmtu_with_prober("1.1.1.1", None, baseline_prober.as_ref());
+        let cidrs = cidrs_from_ipv4s(&target_ips);
+        (pinned_ip.map(|ip| ip.to_string()), baseline, pmtu, cidrs)
+    });
 
     let mut probe_items: Vec<(Cluster, Ipv4Addr)> = Vec::new();
     for task in doh_tasks {
@@ -309,6 +343,11 @@ pub async fn probe_gaming_candidates_with(
             }
         }
     }
+
+    let (resolved_target_ip, baseline_direct, wan_pmtu, game_cidrs) = baseline_task
+        .await
+        .map_err(|e| HadalError::Custom(format!("Baseline task failed: {e}")))?;
+    let recommended_mtu = recommended_wg_mtu(wan_pmtu);
 
     let endpoint_prober = prober;
     let probed: Vec<EndpointCandidate> = tokio::task::spawn_blocking(move || {
@@ -332,6 +371,7 @@ pub async fn probe_gaming_candidates_with(
         game_id: game_id.to_string(),
         region_id: region_id.to_string(),
         target_host,
+        resolved_target_ip,
         baseline_direct,
         active_tunnel_ping: None,
         active_tunnel_label: None,

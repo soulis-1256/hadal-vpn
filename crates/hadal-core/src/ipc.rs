@@ -114,6 +114,8 @@ pub struct EndpointProbeResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WanGamingProbe {
+    #[serde(default)]
+    pub resolved_target_ip: Option<String>,
     pub baseline_direct: Option<PingStats>,
     pub wan_pmtu: u16,
     pub game_cidrs: Vec<String>,

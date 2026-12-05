@@ -13,16 +13,21 @@ use crate::platform::BoxFuture;
 
 pub const MAX_PROBED_IPS_PER_CLUSTER: usize = 24;
 
+// Distinct global /16 ECS cache-key shards so Google DoH returns multiple rotating backend IPs
+// per Surfshark cluster in a single parallel burst regardless of where the user is located.
 const ECS_SHARD_PREFIXES: &[(&str, &str)] = &[
-    ("8.8.8.8", "2.84.0.0/16"),
-    ("8.8.8.8", "5.54.0.0/16"),
-    ("8.8.8.8", "46.12.0.0/16"),
-    ("8.8.8.8", "62.103.0.0/16"),
-    ("8.8.8.8", "79.167.0.0/16"),
-    ("8.8.4.4", "85.72.0.0/16"),
-    ("8.8.4.4", "178.128.0.0/16"),
-    ("8.8.4.4", "194.219.0.0/16"),
-    ("8.8.4.4", "195.167.0.0/16"),
+    ("8.8.8.8", "80.150.0.0/16"),   // DE
+    ("8.8.8.8", "62.116.0.0/16"),   // DE
+    ("8.8.8.8", "195.89.0.0/16"),   // EU/GR
+    ("8.8.8.8", "81.149.0.0/16"),   // UK
+    ("8.8.8.8", "90.84.0.0/16"),    // FR
+    ("8.8.8.8", "213.75.0.0/16"),   // NL
+    ("8.8.4.4", "24.104.0.0/16"),   // US-East
+    ("8.8.4.4", "73.15.0.0/16"),    // US-West
+    ("8.8.4.4", "126.15.0.0/16"),   // JP
+    ("8.8.4.4", "203.116.0.0/16"),  // SG
+    ("8.8.4.4", "177.12.0.0/16"),   // BR
+    ("8.8.4.4", "1.120.0.0/16"),    // AU
 ];
 
 /// Production [`DohTransport`] backed by `reqwest::Client`.

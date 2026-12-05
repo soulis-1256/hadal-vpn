@@ -26,7 +26,7 @@ use hadal_gui_lib::tray::{
 };
 
 type ConnectPrepareCall = (String, bool, Option<u16>, Option<String>, Option<u16>);
-type ScanGamingCall = (String, String, Option<String>);
+type ScanGamingCall = (String, String, Option<String>, Option<(f64, f64)>);
 
 fn make_cluster(id: &str, location: &str, country: &str, load: u32) -> Cluster {
     Cluster {
@@ -287,11 +287,13 @@ impl DaemonBridge for FakeDaemon {
         game_id: &'a str,
         region_id: &'a str,
         custom_host: Option<&'a str>,
+        user_coords: Option<(f64, f64)>,
     ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
         self.scan_calls.lock().unwrap().push((
             game_id.to_string(),
             region_id.to_string(),
             custom_host.map(ToString::to_string),
+            user_coords,
         ));
         let report = self.scan_report.lock().unwrap().clone();
         Box::pin(async move { report.ok_or_else(|| "no report".to_string()) })
@@ -464,6 +466,7 @@ fn sample_gaming_report() -> GamingScanReport {
         game_id: "fortnite".into(),
         region_id: "eu-de".into(),
         target_host: "ping-de.ds.on.epicgames.com".into(),
+        resolved_target_ip: Some("3.66.90.29".into()),
         baseline_direct: None,
         active_tunnel_ping: None,
         active_tunnel_label: None,
@@ -678,6 +681,8 @@ async fn settings_sync_split_tunnel_gaming_polling_and_tray_actions() {
     assert_eq!(h.ctrl.discover_split_apps().await.len(), 1);
 
     // 3. Gaming scan + connect_gaming_best + gaming_quick_connect
+    // Calling get_user_location() while unsecured caches the player's real coords for Protected scans.
+    let _ = h.ctrl.get_user_location().await.unwrap();
     *h.daemon.scan_report.lock().unwrap() = Some(sample_gaming_report());
     let report = h
         .ctrl
@@ -685,10 +690,12 @@ async fn settings_sync_split_tunnel_gaming_polling_and_tray_actions() {
         .await
         .unwrap();
     assert_eq!(report.wan_pmtu, 1500);
-    assert_eq!(
-        h.daemon.scan_calls.lock().unwrap().last().unwrap().2,
-        None
-    );
+    {
+        let calls = h.daemon.scan_calls.lock().unwrap();
+        let last = calls.last().unwrap();
+        assert_eq!(last.2, None);
+        assert_eq!(last.3, Some((50.11, 8.68)));
+    }
 
     let g_rep = h
         .ctrl

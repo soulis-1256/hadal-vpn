@@ -571,6 +571,7 @@ async fn gaming_tournament_two_pass_verification_and_fallback_invariants() {
         |req| match req {
             DaemonRequest::ProbeWanGaming { .. } => Ok(DaemonResponse::WanGamingProbed(
                 hadal_core::WanGamingProbe {
+                    resolved_target_ip: Some("3.66.90.29".into()),
                     baseline_direct: Some(PingStats {
                         target: "ping-de.ds.on.epicgames.com".into(),
                         min_ms: 35.0,
@@ -642,6 +643,7 @@ async fn gaming_tournament_two_pass_verification_and_fallback_invariants() {
         |req| match req {
             DaemonRequest::ProbeWanGaming { .. } => Ok(DaemonResponse::WanGamingProbed(
                 hadal_core::WanGamingProbe {
+                    resolved_target_ip: Some("3.66.90.29".into()),
                     baseline_direct: None,
                     wan_pmtu: 1492,
                     game_cidrs: vec!["3.66.90.0/24".into()],
@@ -685,4 +687,83 @@ async fn gaming_tournament_two_pass_verification_and_fallback_invariants() {
     .await
     .unwrap();
     assert_eq!(direct_rep.wan_pmtu, 1492);
+}
+
+#[tokio::test]
+async fn gaming_scan_pins_single_fastest_target_ip_across_baseline_and_verify() {
+    let clusters = vec![cluster(
+        "de-fra",
+        "Frankfurt",
+        "Germany",
+        "de-fra.prod.surfshark.com",
+    )];
+
+    // DNS returns a slower IP first (3.66.90.29 = 53ms) and a faster IP second (3.66.90.162 = 44ms)
+    let doh = Arc::new(
+        FakeDoh::new()
+            .with_json(
+                "name=ping-de.ds.on.epicgames.com",
+                br#"{"Answer":[{"type":1,"data":"3.66.90.29"},{"type":1,"data":"3.66.90.162"}]}"#,
+            )
+            .with_json(
+                "name=de-fra.prod.surfshark.com",
+                br#"{"Answer":[{"type":1,"data":"89.117.104.12"}]}"#,
+            ),
+    );
+    let prober = Arc::new(
+        FakeProber::new(1464)
+            .with_rtt("3.66.90.29", 53.0, 53.5)
+            .with_rtt("3.66.90.162", 43.8, 44.5)
+            .with_rtt("89.117.104.12", 39.5, 40.0),
+    );
+
+    let seen_verify_ips = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = seen_verify_ips.clone();
+    let daemon = ScriptedDaemon::new(DaemonStatus::default(), move |req| match req {
+        DaemonRequest::VerifyGamingTunnels {
+            target_ip, targets, ..
+        } => {
+            seen_clone.lock().unwrap().push(target_ip.clone());
+            Ok(DaemonResponse::GamingTunnelsVerified(
+                targets
+                    .iter()
+                    .map(|t| VerifiedTunnelResult {
+                        cluster_id: t.cluster_id.clone(),
+                        endpoint_ip: t.endpoint_ip.clone(),
+                        min_ms: 40.0,
+                        avg_ms: 40.4,
+                        mdev_ms: 0.3,
+                        loss_pct: 0.0,
+                    })
+                    .collect(),
+            ))
+        }
+        _ => unreachable!(),
+    });
+    let registrar = FakeRegistrar {
+        has_session: true,
+        fail_register: false,
+    };
+
+    let report = scan_gaming_with_deps(
+        &daemon,
+        doh,
+        prober,
+        &FixedKeys,
+        Some(&registrar),
+        &clusters,
+        "fortnite",
+        "eu-de",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.resolved_target_ip.as_deref(), Some("3.66.90.162"));
+    let base = report.baseline_direct.expect("baseline present");
+    assert_eq!(base.target, "ping-de.ds.on.epicgames.com");
+    assert!((base.avg_ms - 44.5).abs() < 0.01);
+    let ips = seen_verify_ips.lock().unwrap().clone();
+    assert_eq!(ips, vec!["3.66.90.162", "3.66.90.162"]);
 }

@@ -845,6 +845,7 @@ mod tests {
         fn probe_wan_gaming<'a>(&'a self, _t: &'a str, _d: &'a [String]) -> BoxFuture<'a, Result<WanGamingProbe>> {
             Box::pin(async {
                 Ok(WanGamingProbe {
+                    resolved_target_ip: None,
                     baseline_direct: None,
                     wan_pmtu: 1492,
                     game_cidrs: Vec::new(),

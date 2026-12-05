@@ -19,8 +19,8 @@ pub use probe::{
     resolve_game_cidrs, resolve_game_cidrs_with_prober, SystemNetworkProber,
 };
 pub use selection::{
-    finalize_gaming_candidates, pick_diverse_verify_targets, select_candidate_clusters,
-    sort_gaming_candidates,
+    finalize_gaming_candidates, infer_user_coords, pick_diverse_verify_targets,
+    pick_pass2_finalists, select_candidate_clusters, sort_gaming_candidates,
 };
 pub use tournament::{
     apply_verified_results, build_verify_targets, prepare_connect_target,
@@ -311,5 +311,131 @@ rtt min/avg/max/mdev = 38.895/39.552/40.119/0.400 ms
                 "87.249.133.9"
             ]
         );
+    }
+
+    #[test]
+    fn pass1_covers_six_cities_and_pass2_probes_winning_siblings() {
+        let cands = vec![
+            make_cand("gr-ath", "79.127.181.166", 37.8, None, None, None),
+            make_cand("gr-ath", "79.127.181.182", 38.0, None, None, None),
+            make_cand("gr-ath", "149.102.246.196", 38.1, None, None, None),
+            make_cand("at-vie", "87.249.133.9", 40.5, None, None, None),
+            make_cand("at-vie", "37.19.195.83", 40.7, None, None, None),
+            make_cand("de-fra", "89.117.104.12", 41.0, None, None, None),
+            make_cand("bg-sof", "156.146.55.196", 43.8, None, None, None),
+            make_cand("ch-zur", "169.150.197.12", 44.9, None, None, None),
+            make_cand("cz-prg", "185.180.14.147", 45.1, None, None, None),
+        ];
+
+        // Pass 1 must cover all 6 distinct cities before doubling up on gr-ath
+        let p1 = pick_diverse_verify_targets(&cands, 6);
+        let p1_cities: Vec<&str> = p1.iter().map(|c| c.cluster_id.as_str()).collect();
+        assert_eq!(
+            p1_cities,
+            vec!["gr-ath", "at-vie", "de-fra", "bg-sof", "ch-zur", "cz-prg"]
+        );
+
+        // Pass 2 probes top 3 verified winners + 1 fast unverified sibling from top 2 winning /16s
+        let mut after_p1 = vec![
+            make_cand("at-vie", "87.249.133.9", 40.5, Some(41.2), Some(0.4), Some(0.0)),
+            make_cand("at-vie", "87.249.133.78", 40.8, None, None, None),
+            make_cand("at-vie", "87.249.133.2", 48.0, None, None, None), // too slow (> +3ms)
+            make_cand("de-fra", "89.117.104.25", 41.5, Some(42.0), Some(0.3), Some(0.0)),
+            make_cand("de-fra", "89.117.104.12", 41.0, None, None, None),
+            make_cand("cz-prg", "185.180.14.147", 42.1, Some(43.0), Some(0.5), Some(0.0)),
+            make_cand("gr-ath", "79.127.181.166", 37.8, Some(46.0), Some(0.5), Some(0.0)),
+            make_cand("gr-ath", "79.127.181.182", 38.0, None, None, None), // not a top-2 winner
+        ];
+        sort_gaming_candidates(&mut after_p1);
+        let p2 = pick_pass2_finalists(&after_p1, 3, 2);
+        let p2_ips: Vec<&str> = p2.iter().map(|c| c.endpoint_ip.as_str()).collect();
+        assert_eq!(
+            p2_ips,
+            vec![
+                "87.249.133.9",
+                "89.117.104.25",
+                "185.180.14.147",
+                "87.249.133.78",
+                "89.117.104.12",
+            ]
+        );
+    }
+
+    #[test]
+    fn infers_user_coords_safely_from_unsecured_location() {
+        use crate::servers::UserLocation;
+
+        let make_geo_cluster = |id: &str, cc: &str, country: &str, city: &str, lat: f64, lon: f64| Cluster {
+            id: id.into(),
+            country: Some(country.into()),
+            country_code: Some(cc.into()),
+            region: None,
+            region_code: None,
+            location: Some(city.into()),
+            connection_name: Some(format!("{id}.prod.surfshark.com")),
+            pub_key: Some(format!("pk-{id}")),
+            tags: Vec::new(),
+            load: Some(20),
+            coordinates: Some(Coordinates {
+                latitude: Some(lat),
+                longitude: Some(lon),
+            }),
+            flag_url: None,
+            cluster_type: None,
+        };
+
+        let clusters = vec![
+            make_geo_cluster("gr-ath", "GR", "Greece", "Athens", 37.98, 23.73),
+            make_geo_cluster("us-nyc", "US", "United States", "New York", 40.71, -74.01),
+            make_geo_cluster("us-sea", "US", "United States", "Seattle", 47.61, -122.33),
+        ];
+
+        // Secured location (active VPN exit) must never be treated as player's real coords
+        let secured = UserLocation {
+            ip: "185.180.14.147".into(),
+            isp: None,
+            country_code: Some("GR".into()),
+            country: Some("Greece".into()),
+            region: None,
+            city: Some("Athens".into()),
+            secured: true,
+        };
+        assert_eq!(infer_user_coords(&secured, &clusters), None);
+
+        // Compact country suburb falls back to national centroid (Athens)
+        let gr_suburb = UserLocation {
+            ip: "5.55.10.204".into(),
+            isp: None,
+            country_code: Some("GR".into()),
+            country: Some("Greece".into()),
+            region: Some("Attica".into()),
+            city: Some("Argyroúpoli".into()),
+            secured: false,
+        };
+        assert_eq!(infer_user_coords(&gr_suburb, &clusters), Some((37.98, 23.73)));
+
+        // Large country exact city match works
+        let us_nyc = UserLocation {
+            ip: "198.51.100.1".into(),
+            isp: None,
+            country_code: Some("US".into()),
+            country: Some("United States".into()),
+            region: Some("New York".into()),
+            city: Some("New York".into()),
+            secured: false,
+        };
+        assert_eq!(infer_user_coords(&us_nyc, &clusters), Some((40.71, -74.01)));
+
+        // Large country suburb without city match safely returns None (no Kansas guess)
+        let us_suburb = UserLocation {
+            ip: "198.51.100.2".into(),
+            isp: None,
+            country_code: Some("US".into()),
+            country: Some("United States".into()),
+            region: Some("Washington".into()),
+            city: Some("Bellevue".into()),
+            secured: false,
+        };
+        assert_eq!(infer_user_coords(&us_suburb, &clusters), None);
     }
 }

@@ -1,11 +1,25 @@
 use hadal_core::{
-    builtin_games, find_game_region, scan_gaming_with_deps, DaemonRequest, KeyRegistrar, Result,
-    HadalError, DEFAULT_WG_PORT,
+    builtin_games, fetch_wan_user_location_via_daemon, find_game_region, infer_user_coords,
+    scan_gaming_with_deps, Cluster, DaemonRequest, HadalError, KeyRegistrar, Result, TunnelState,
+    DEFAULT_WG_PORT,
 };
 
 use crate::context::CliContext;
 use crate::format::{format_gaming_list, format_gaming_report};
 use crate::handlers::tunnel::{build_connect_spec, ConnectSpecInput};
+
+async fn resolve_wan_user_coords(ctx: &CliContext, clusters: &[Cluster]) -> Option<(f64, f64)> {
+    let daemon_state = ctx.daemon.status().await.ok().map(|s| s.state);
+    let loc = if matches!(
+        daemon_state,
+        Some(TunnelState::Protected | TunnelState::KillswitchLocked)
+    ) {
+        fetch_wan_user_location_via_daemon(ctx.daemon.as_ref()).await?
+    } else {
+        ctx.api.get_user_location().await.ok()?
+    };
+    infer_user_coords(&loc, clusters)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_gaming(
@@ -32,6 +46,7 @@ pub async fn handle_gaming(
         "Scanning Surfshark routes for {game}/{region} ({target_host})..."
     ))?;
     let clusters = ctx.api.get_clusters().await?;
+    let user_coords = resolve_wan_user_coords(ctx, &clusters).await;
     let registrar: Option<&dyn KeyRegistrar> = if no_verify {
         None
     } else {
@@ -47,7 +62,7 @@ pub async fn handle_gaming(
         &game,
         &region,
         host.as_deref(),
-        None,
+        user_coords,
     )
     .await?;
 

@@ -246,6 +246,7 @@ fn daemon_request_and_response_serde_roundtrip_all_variants() {
             wan_pmtu: Some(1492),
         },
         DaemonResponse::WanGamingProbed(WanGamingProbe {
+            resolved_target_ip: Some("3.66.90.29".into()),
             baseline_direct: Some(PingStats {
                 target: "h".into(),
                 min_ms: 10.0,

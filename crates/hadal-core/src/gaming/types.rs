@@ -52,6 +52,8 @@ pub struct GamingScanReport {
     pub game_id: String,
     pub region_id: String,
     pub target_host: String,
+    #[serde(default)]
+    pub resolved_target_ip: Option<String>,
     pub baseline_direct: Option<PingStats>,
     #[serde(default)]
     pub active_tunnel_ping: Option<PingStats>,
