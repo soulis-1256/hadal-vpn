@@ -21,6 +21,7 @@ pub struct ProbeFirewallSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirewallSpec {
     pub wg_iface: String,
+    pub wg_mtu: Option<u16>,
     pub endpoint_ip: Option<Ipv4Addr>,
     pub endpoint_port: u16,
     pub killswitch: bool,
@@ -66,9 +67,10 @@ pub fn apply_firewall(spec: &FirewallSpec) -> Result<()> {
         || (spec.tunnel_active
             && (spec.endpoint_ip.is_some()
                 || (spec.split_mode != SplitMode::Off && !valid_cgroups.is_empty())));
+    let needs_forward_mss = spec.tunnel_active;
     let needs_filter = spec.killswitch || (spec.tunnel_active && spec.ipv6_block);
 
-    if !needs_mangle && !needs_filter {
+    if !needs_mangle && !needs_forward_mss && !needs_filter {
         return clear_firewall();
     }
 
@@ -203,6 +205,33 @@ pub fn render_nftables_script_with_cgroups(spec: &FirewallSpec, valid_cgroups: &
             }
             out.push_str("  }\n");
         }
+    }
+
+    // 2b. Forward TCP MSS clamping (prevents PMTU blackholes for forwarded Docker/VM/bridge traffic
+    // traversing a lower-MTU WireGuard tunnel from a 1500-MTU bridge).
+    // - Egress SYN (`oifname`): `rt mtu` clamps SYN MSS to the outgoing tunnel route MTU.
+    // - Ingress SYN-ACK (`iifname`): `rt mtu` points at the 1500-MTU bridge, so clamp explicitly
+    //   against the active tunnel MTU (`mtu - 40` IPv4 / `mtu - 60` IPv6) only when larger.
+    if spec.tunnel_active {
+        out.push_str("  chain forward_mss {\n");
+        out.push_str("    type filter hook forward priority mangle; policy accept;\n");
+        out.push_str(&format!(
+            "    oifname \"{}\" tcp flags syn / syn,rst tcp option maxseg size set rt mtu\n",
+            spec.wg_iface
+        ));
+        if let Some(mtu) = spec.wg_mtu.filter(|&m| m >= 576) {
+            let mss_v4 = mtu - 40;
+            let mss_v6 = mtu - 60;
+            out.push_str(&format!(
+                "    iifname \"{}\" meta nfproto ipv4 tcp flags syn / syn,rst tcp option maxseg size > {mss_v4} tcp option maxseg size set {mss_v4}\n",
+                spec.wg_iface
+            ));
+            out.push_str(&format!(
+                "    iifname \"{}\" meta nfproto ipv6 tcp flags syn / syn,rst tcp option maxseg size > {mss_v6} tcp option maxseg size set {mss_v6}\n",
+                spec.wg_iface
+            ));
+        }
+        out.push_str("  }\n");
     }
 
     // 3. Output filter chain (Killswitch + DNS leak shield + IPv6 leak lock)
@@ -352,6 +381,7 @@ mod tests {
     fn renders_and_validates_killswitch_nft_syntax_in_user_netns() {
         let spec = FirewallSpec {
             wg_iface: "hadal-wg".into(),
+            wg_mtu: Some(1412),
             endpoint_ip: Some(Ipv4Addr::new(138, 199, 19, 164)),
             endpoint_port: 51820,
             killswitch: true,
@@ -372,6 +402,16 @@ mod tests {
             "ipv6 reject must run before established/related accept so pre-connect IPv6 cannot leak"
         );
         assert!(script.contains("ip daddr 138.199.19.164 udp dport 51820 accept"));
+        assert!(script.contains("chain forward_mss"));
+        assert!(script.contains(
+            "oifname \"hadal-wg\" tcp flags syn / syn,rst tcp option maxseg size set rt mtu"
+        ));
+        assert!(script.contains(
+            "iifname \"hadal-wg\" meta nfproto ipv4 tcp flags syn / syn,rst tcp option maxseg size > 1372 tcp option maxseg size set 1372"
+        ));
+        assert!(script.contains(
+            "iifname \"hadal-wg\" meta nfproto ipv6 tcp flags syn / syn,rst tcp option maxseg size > 1352 tcp option maxseg size set 1352"
+        ));
         validate_in_user_netns(&script);
 
         assert!(script.contains(&format!(
@@ -379,8 +419,10 @@ mod tests {
         )));
         let mut locked_spec = spec.clone();
         locked_spec.tunnel_active = false;
+        locked_spec.wg_mtu = None;
         locked_spec.endpoint_ip = None;
         let locked_script = render_nftables_script_with_cgroups(&locked_spec, &[]);
+        assert!(!locked_script.contains("chain forward_mss"));
         assert!(locked_script.contains(&format!(
             "meta mark 0x{CONTROL_FWMARK:x} meta nfproto ipv4 tcp dport 443 accept"
         )));
@@ -392,6 +434,7 @@ mod tests {
         let cg = vec!["user.slice/user-1000.slice/app.slice/app-hadal_bypass.slice".to_string()];
         let bypass_spec = FirewallSpec {
             wg_iface: "hadal-wg".into(),
+            wg_mtu: Some(1412),
             endpoint_ip: Some(Ipv4Addr::new(192, 0, 2, 1)),
             endpoint_port: 51820,
             killswitch: true,
@@ -429,6 +472,7 @@ mod tests {
     fn renders_and_validates_game_only_and_split_mangle_in_user_netns() {
         let game_spec = FirewallSpec {
             wg_iface: "hadal-wg".into(),
+            wg_mtu: Some(1420),
             endpoint_ip: Some(Ipv4Addr::new(192, 0, 2, 1)),
             endpoint_port: 51820,
             killswitch: true,
@@ -450,6 +494,7 @@ mod tests {
     fn renders_and_validates_connected_probe_allowlist_in_user_netns() {
         let probe_spec = FirewallSpec {
             wg_iface: "hadal-wg".into(),
+            wg_mtu: Some(1412),
             endpoint_ip: Some(Ipv4Addr::new(188, 95, 65, 98)),
             endpoint_port: 51820,
             killswitch: true,
@@ -481,6 +526,37 @@ mod tests {
         assert!(script.contains(&format!(
             "meta mark 0x{CONTROL_FWMARK:x} ip daddr {{ 156.146.33.67, 91.239.130.202 }} udp dport 51820 accept"
         )));
+        validate_in_user_netns(&script);
+    }
+
+    #[test]
+    fn renders_and_validates_forward_mss_without_killswitch_or_ipv6_block() {
+        let minimal_spec = FirewallSpec {
+            wg_iface: "hadal-wg".into(),
+            wg_mtu: Some(1420),
+            endpoint_ip: Some(Ipv4Addr::new(188, 95, 65, 98)),
+            endpoint_port: 51820,
+            killswitch: false,
+            ipv6_block: false,
+            bypass_lan: true,
+            split_mode: SplitMode::Off,
+            split_cgroup_paths: vec![],
+            game_only_cidrs: vec![],
+            tunnel_active: true,
+            probe: None,
+        };
+        let script = render_nftables_script_with_cgroups(&minimal_spec, &[]);
+        assert!(script.contains("chain forward_mss"));
+        assert!(script.contains(
+            "oifname \"hadal-wg\" tcp flags syn / syn,rst tcp option maxseg size set rt mtu"
+        ));
+        assert!(script.contains(
+            "iifname \"hadal-wg\" meta nfproto ipv4 tcp flags syn / syn,rst tcp option maxseg size > 1380 tcp option maxseg size set 1380"
+        ));
+        assert!(script.contains(
+            "iifname \"hadal-wg\" meta nfproto ipv6 tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360"
+        ));
+        assert!(!script.contains("chain filter_out"));
         validate_in_user_netns(&script);
     }
 

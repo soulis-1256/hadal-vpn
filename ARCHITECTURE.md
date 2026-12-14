@@ -39,6 +39,7 @@ crates/
 │       - IPv6 Leak Lock (rejects non-loopback IPv6 on WAN)         │
 │       - DNS Leak Lock (drops non-tunnel UDP/TCP 53 & DoT 853)     │
 │       - Split Tunneling (`socket cgroupv2` -> `0xca80` / `0xca81`)│
+│       - Forward TCP MSS Clamping (Docker/VM bridges -> `hadal-wg`)│
 │  4. DNS (`zbus` -> `systemd-resolved` DoT, or `--dns-mode         │
 │     resolv-conf` for isolated netns testing)                      │
 │  5. Control Proxy (`CONTROL_FWMARK = 0xca6d`) for WAN probes     │

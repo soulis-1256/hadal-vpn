@@ -36,6 +36,7 @@ impl DaemonInner {
     fn firewall_spec(&self, tunnel_active: bool) -> FirewallSpec {
         FirewallSpec {
             wg_iface: self.iface.clone(),
+            wg_mtu: self.status.mtu,
             endpoint_ip: self.endpoint_ip,
             endpoint_port: self.endpoint_port,
             killswitch: self.status.killswitch,
@@ -127,6 +128,7 @@ impl DaemonController {
         guard.status.split_mode = spec.split_mode;
         guard.status.split_cgroup_paths = spec.split_cgroup_paths.clone();
         guard.status.game_only_cidrs = spec.game_only_cidrs.clone();
+        guard.status.mtu = Some(spec.mtu);
         guard.endpoint_ip = Some(endpoint_ip);
         guard.endpoint_port = spec.endpoint_port;
 
@@ -208,7 +210,6 @@ impl DaemonController {
         guard.status.location = spec.location;
         guard.status.country = spec.country;
         guard.status.address = Some(spec.address);
-        guard.status.mtu = Some(spec.mtu);
         guard.status.dns = spec.dns;
         self.refresh_telemetry_locked(&mut guard).await;
 

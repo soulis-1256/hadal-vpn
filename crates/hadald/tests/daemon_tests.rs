@@ -527,12 +527,15 @@ async fn connect_orders_backends_safely_and_disconnect_restores_expected_state()
             "wg.apply:hadal-wg",
         ]
     );
+    let applied_specs = h.fw.applied.lock().unwrap().clone();
+    assert_eq!(applied_specs.last().unwrap().wg_mtu, Some(1412));
 
     // Disconnect keeping killswitch locks host cleanly without leaking
     let locked = ctrl.disconnect(true).await.unwrap();
     assert_eq!(locked.state, TunnelState::KillswitchLocked);
     assert!(locked.killswitch);
     assert!(locked.endpoint.is_none());
+    assert_eq!(h.fw.applied.lock().unwrap().last().unwrap().wg_mtu, None);
     assert_eq!(h.dns.reverted.lock().unwrap().len(), 1);
     assert_eq!(h.routing.teardowns.load(Ordering::SeqCst), 1);
 
@@ -1041,6 +1044,7 @@ fn nftables_script_enforces_leak_locks_split_tunnel_and_game_cidrs() {
     // 1. Protected + Bypass split mode + cgroup normalization
     let bypass_spec = FirewallSpec {
         wg_iface: "hadal-wg".into(),
+        wg_mtu: Some(1412),
         endpoint_ip: Some(Ipv4Addr::new(138, 199, 19, 164)),
         endpoint_port: 51820,
         killswitch: true,
@@ -1078,6 +1082,13 @@ fn nftables_script_enforces_leak_locks_split_tunnel_and_game_cidrs() {
         "meta mark 0x{CONTROL_FWMARK:x} meta nfproto ipv4 ip protocol icmp accept"
     )));
     assert!(script.contains("ip daddr { 10.0.0.0/8, 172.16.0.0/12"));
+    assert!(script.contains("chain forward_mss"));
+    assert!(script.contains(
+        "oifname \"hadal-wg\" tcp flags syn / syn,rst tcp option maxseg size set rt mtu"
+    ));
+    assert!(script.contains(
+        "iifname \"hadal-wg\" meta nfproto ipv4 tcp flags syn / syn,rst tcp option maxseg size > 1372 tcp option maxseg size set 1372"
+    ));
 
     // 2. OnlyVpn split mode drops unmarked-to-WAN DNS + ONLY_VPN outside WG and skips LAN accept
     let only_vpn = FirewallSpec {
@@ -1107,6 +1118,7 @@ fn nftables_script_enforces_leak_locks_split_tunnel_and_game_cidrs() {
     // 4. KillswitchLocked (inactive tunnel) preserves control-plane HTTPS/ICMP and drops other WAN
     let locked_spec = FirewallSpec {
         tunnel_active: false,
+        wg_mtu: None,
         endpoint_ip: None,
         split_mode: SplitMode::Off,
         bypass_lan: false,
@@ -1114,6 +1126,7 @@ fn nftables_script_enforces_leak_locks_split_tunnel_and_game_cidrs() {
     };
     let locked_script = render_nftables_script_with_cgroups(&locked_spec, &[]);
     assert!(!locked_script.contains("chain mangle_in"));
+    assert!(!locked_script.contains("chain forward_mss"));
     assert!(locked_script.contains("policy drop"));
     assert!(locked_script.contains(&format!("meta mark 0x{CONTROL_FWMARK:x} meta nfproto ipv4 tcp dport 443 accept")));
     assert!(!locked_script.contains("10.0.0.0/8"));
