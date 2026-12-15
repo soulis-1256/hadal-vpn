@@ -62,7 +62,12 @@ pub async fn handle_split(ctx: &CliContext, action: SplitAction) -> Result<()> {
     Ok(())
 }
 
-async fn sync_split_policy_to_daemon(ctx: &CliContext, cfg: SplitTunnelConfig, moved_pids: &[u32]) {
+async fn sync_split_policy_to_daemon(
+    ctx: &CliContext,
+    mut cfg: SplitTunnelConfig,
+    moved_pids: &[u32],
+) {
+    cfg.app_aliases = ctx.split.resolve_app_aliases(cfg.apps_for_mode(cfg.mode));
     let Ok(DaemonResponse::Status(st)) = ctx
         .daemon
         .send(&DaemonRequest::UpdateSplitTunnel(cfg))

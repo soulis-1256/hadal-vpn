@@ -323,6 +323,10 @@ impl SettingsAndSplitBackend for FakeSettingsSplit {
         Some(format!("user.slice/user-1000.slice/app.slice/{slice}"))
     }
 
+    fn resolve_app_aliases(&self, apps: Vec<String>) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move { apps })
+    }
+
     fn reconcile_split_slices(&self, apps: Vec<String>, mode: SplitMode) -> BoxFuture<'_, Vec<u32>> {
         self.reconcile_calls.lock().unwrap().push((apps, mode));
         Box::pin(async { self.moved_pids.lock().unwrap().clone() })

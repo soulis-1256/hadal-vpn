@@ -7,7 +7,8 @@ use hadal_core::auth::{AuthResponse, RemoteCodeResponse, UserMe};
 use hadal_core::{
     app_statuses, daemon_socket_path, discover_desktop_apps, ensure_user_slice_dir,
     launch_app_in_slice, load_settings, prepare_connect_target, query_daemon_status,
-    reconcile_split_slices, save_settings, scan_gaming_with_daemon, send_request, AppSettings,
+    reconcile_split_slices, resolve_split_app_aliases, save_settings, scan_gaming_with_daemon,
+    send_request, AppSettings,
     Cluster, DaemonRequest, DaemonResponse, DaemonStatus, DesktopAppEntry, GamingScanReport,
     HadalClient, HadalError, PersistedWgKey, RegisterPublicKeyResponse, SplitAppStatus, SplitMode,
     UserLocation, WgKeyPair,
@@ -294,6 +295,7 @@ pub trait SettingsAndSplitBackend: Send + Sync {
     fn load_settings(&self) -> AppSettings;
     fn save_settings(&self, settings: &AppSettings) -> Result<(), String>;
     fn ensure_user_slice_dir(&self, slice: &str) -> Option<String>;
+    fn resolve_app_aliases(&self, apps: Vec<String>) -> BoxFuture<'_, Vec<String>>;
     fn reconcile_split_slices(&self, apps: Vec<String>, mode: SplitMode) -> BoxFuture<'_, Vec<u32>>;
     fn discover_desktop_apps(&self) -> BoxFuture<'_, Vec<DesktopAppEntry>>;
     fn app_statuses(
@@ -317,6 +319,14 @@ impl SettingsAndSplitBackend for SystemSettingsAndSplitBackend {
 
     fn ensure_user_slice_dir(&self, slice: &str) -> Option<String> {
         ensure_user_slice_dir(slice)
+    }
+
+    fn resolve_app_aliases(&self, apps: Vec<String>) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || resolve_split_app_aliases(&apps))
+                .await
+                .unwrap_or_default()
+        })
     }
 
     fn reconcile_split_slices(&self, apps: Vec<String>, mode: SplitMode) -> BoxFuture<'_, Vec<u32>> {

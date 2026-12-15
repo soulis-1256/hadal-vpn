@@ -38,6 +38,8 @@ pub struct ConnectSpec {
     pub bypass_lan: bool,
     pub split_mode: SplitMode,
     pub split_cgroup_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_app_aliases: Vec<String>,
     pub game_only_cidrs: Vec<String>,
     pub location: Option<String>,
     pub country: Option<String>,

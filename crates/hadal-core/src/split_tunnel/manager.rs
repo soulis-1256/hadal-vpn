@@ -70,6 +70,23 @@ impl SplitTunnelManager {
         self.find_pids_with_snapshot(&processes, &entries, app)
     }
 
+    /// Resolve and deduplicate executable/comm/Flatpak aliases for a list of configured apps
+    /// using the user's XDG `.desktop` catalog (so root `hadald` can match them directly on `exec`).
+    pub fn resolve_aliases_for_apps(&self, apps: &[String]) -> Vec<String> {
+        let entries = self.catalog.list_entries();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for app in apps {
+            for alias in resolve_aliases_with_entries(app, &entries) {
+                let norm = alias.trim().to_lowercase();
+                if !norm.is_empty() && seen.insert(norm.clone()) {
+                    out.push(norm);
+                }
+            }
+        }
+        out
+    }
+
     fn find_pids_with_snapshot(
         &self,
         processes: &[ProcessSnapshot],
@@ -277,4 +294,8 @@ pub fn app_statuses(apps: &[String], expected_slice: Option<&str>) -> Vec<SplitA
 
 pub fn find_app_pids(app: &str) -> Vec<u32> {
     SplitTunnelManager::system().find_app_pids(app)
+}
+
+pub fn resolve_split_app_aliases(apps: &[String]) -> Vec<String> {
+    SplitTunnelManager::system().resolve_aliases_for_apps(apps)
 }

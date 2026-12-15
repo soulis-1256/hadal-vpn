@@ -15,15 +15,16 @@ pub use desktop::{
 };
 pub use manager::{
     app_statuses, discover_desktop_apps, find_app_pids, launch_app_in_slice, move_app_to_slice,
-    reconcile_split_slices, SplitTunnelManager,
+    reconcile_split_slices, resolve_split_app_aliases, SplitTunnelManager,
 };
 pub use policy::{
     active_slice_for_mode, PolicyStore, SettingsPolicyStore, SplitAppStatus, SplitMode,
     SplitTunnelConfig, BYPASS_SLICE, DEFAULT_SLICE, VPN_SLICE,
 };
 pub use process::{
-    find_matching_pids_by_aliases, process_matches, resolve_app_binary, ProcessInspector,
-    ProcessSnapshot, SysinfoProcessInspector,
+    find_matching_pids_by_aliases, list_proc_snapshots, list_proc_snapshots_from,
+    parse_proc_stat_ppid, process_matches, read_proc_snapshot, read_proc_snapshot_from,
+    resolve_app_binary, ProcessInspector, ProcessSnapshot, SysinfoProcessInspector,
 };
 
 #[cfg(test)]

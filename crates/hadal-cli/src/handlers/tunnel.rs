@@ -19,6 +19,7 @@ pub struct ConnectSpecInput<'a> {
     pub bypass_lan: bool,
     pub split_mode: SplitMode,
     pub split_cgroup_paths: Vec<String>,
+    pub split_app_aliases: Vec<String>,
     pub game_only_cidrs: Vec<String>,
 }
 
@@ -38,6 +39,7 @@ pub fn build_connect_spec(input: ConnectSpecInput<'_>) -> ConnectSpec {
         bypass_lan: input.bypass_lan,
         split_mode: input.split_mode,
         split_cgroup_paths: input.split_cgroup_paths,
+        split_app_aliases: input.split_app_aliases,
         game_only_cidrs: input.game_only_cidrs,
         location: input.cluster.location.clone(),
         country: input.cluster.country.clone(),
@@ -159,6 +161,9 @@ pub async fn handle_connect(
     let split_cgroup_paths = ctx
         .split
         .active_slice_cgroup_paths(settings.split_tunnel.mode);
+    let split_app_aliases = ctx
+        .split
+        .resolve_app_aliases(settings.split_tunnel.apps_for_mode(settings.split_tunnel.mode));
 
     let spec = build_connect_spec(ConnectSpecInput {
         cluster: &target,
@@ -172,6 +177,7 @@ pub async fn handle_connect(
         bypass_lan: settings.bypass_lan,
         split_mode: settings.split_tunnel.mode,
         split_cgroup_paths,
+        split_app_aliases,
         game_only_cidrs,
     });
 

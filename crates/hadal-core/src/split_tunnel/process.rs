@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -11,6 +11,7 @@ use crate::split_tunnel::desktop::app_aliases;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSnapshot {
     pub pid: u32,
+    pub ppid: Option<u32>,
     pub name: String,
     pub exe: Option<PathBuf>,
     pub cmd: Vec<String>,
@@ -39,6 +40,7 @@ impl ProcessInspector for SysinfoProcessInspector {
             .iter()
             .map(|(pid, proc_info)| ProcessSnapshot {
                 pid: pid.as_u32(),
+                ppid: proc_info.parent().map(|p| p.as_u32()),
                 name: proc_info.name().to_string_lossy().into_owned(),
                 exe: proc_info.exe().map(Path::to_path_buf),
                 cmd: proc_info
@@ -69,17 +71,115 @@ pub fn find_matching_pids_by_aliases(
     self_pid: u32,
 ) -> Vec<u32> {
     let mut out = HashSet::new();
+    let mut queue = VecDeque::new();
+    let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::new();
+
     for proc_info in processes {
         if proc_info.pid == self_pid || proc_info.pid <= 1 || proc_info.is_thread {
             continue;
         }
-        if process_matches(aliases, proc_info) {
-            out.insert(proc_info.pid);
+        if let Some(ppid) = proc_info.ppid {
+            if ppid > 1 && ppid != proc_info.pid {
+                children_by_ppid
+                    .entry(ppid)
+                    .or_default()
+                    .push(proc_info.pid);
+            }
+        }
+        if process_matches(aliases, proc_info) && out.insert(proc_info.pid) {
+            queue.push_back(proc_info.pid);
         }
     }
+
+    // Walk descendant processes so terminals/launchers whose children spawn under different binary
+    // names or systemd transient scopes (e.g. Ghostty -> fish -> agy, Steam -> Proton games) inherit
+    // the parent's split-tunnel slice.
+    while let Some(parent) = queue.pop_front() {
+        if let Some(children) = children_by_ppid.get(&parent) {
+            for &child in children {
+                if child != self_pid && child > 1 && out.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+
     let mut list: Vec<u32> = out.into_iter().collect();
     list.sort_unstable();
     list
+}
+
+/// Extract the parent PID (`ppid`) from a Linux `/proc/<pid>/stat` line.
+/// Handles process names (`comm`) that contain spaces or closing parentheses.
+pub fn parse_proc_stat_ppid(stat: &str) -> Option<u32> {
+    let rparen = stat.rfind(')')?;
+    let rest = stat.get(rparen + 1..)?.trim_start();
+    // Fields after `)`: 0 = state, 1 = ppid
+    let ppid_tok = rest.split_whitespace().nth(1)?;
+    ppid_tok.parse::<u32>().ok()
+}
+
+/// Read a single process snapshot directly from `<proc_root>/<pid>` without scanning all processes.
+pub fn read_proc_snapshot_from(proc_root: &Path, pid: u32) -> Option<ProcessSnapshot> {
+    if pid <= 1 {
+        return None;
+    }
+    let dir = proc_root.join(pid.to_string());
+    let comm = std::fs::read_to_string(dir.join("comm")).ok()?;
+    let name = comm.trim_end_matches(&['\n', '\r'][..]).to_string();
+    let ppid = std::fs::read_to_string(dir.join("stat"))
+        .ok()
+        .and_then(|s| parse_proc_stat_ppid(&s));
+    let exe = std::fs::read_link(dir.join("exe")).ok();
+    let cmd = std::fs::read(dir.join("cmdline"))
+        .ok()
+        .map(|bytes| {
+            bytes
+                .split(|&b| b == 0)
+                .filter(|seg| !seg.is_empty())
+                .map(|seg| String::from_utf8_lossy(seg).into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(ProcessSnapshot {
+        pid,
+        ppid,
+        name,
+        exe,
+        cmd,
+        is_thread: false,
+    })
+}
+
+/// Read a single process snapshot directly from `/proc/<pid>`.
+pub fn read_proc_snapshot(pid: u32) -> Option<ProcessSnapshot> {
+    read_proc_snapshot_from(Path::new("/proc"), pid)
+}
+
+/// Enumerate top-level process snapshots directly from `<proc_root>` (lightweight alternative to `sysinfo`).
+pub fn list_proc_snapshots_from(proc_root: &Path) -> Vec<ProcessSnapshot> {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Some(fname) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Ok(pid) = fname.parse::<u32>() else {
+            continue;
+        };
+        if let Some(snap) = read_proc_snapshot_from(proc_root, pid) {
+            out.push(snap);
+        }
+    }
+    out
+}
+
+/// Enumerate top-level process snapshots directly from `/proc`.
+pub fn list_proc_snapshots() -> Vec<ProcessSnapshot> {
+    list_proc_snapshots_from(Path::new("/proc"))
 }
 
 pub fn process_matches(aliases: &[String], proc_info: &ProcessSnapshot) -> bool {

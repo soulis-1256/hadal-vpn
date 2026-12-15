@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -6,13 +7,15 @@ use tokio::sync::{watch, Mutex};
 use tracing::{error, info, warn};
 
 use hadal_core::{
-    normalize_wg_address, ConnectSpec, DaemonRequest, DaemonResponse, DaemonStatus, HadalError,
-    Result, SplitMode, SplitTunnelConfig, TunnelState, VerifiedTunnelResult, VerifyTarget,
+    app_aliases, normalize_wg_address, ConnectSpec, DaemonRequest, DaemonResponse, DaemonStatus,
+    HadalError, Result, SplitMode, SplitTunnelConfig, TunnelState, VerifiedTunnelResult,
+    VerifyTarget,
 };
 use ipnet::Ipv4Net;
 
 use super::DaemonBackends;
 use crate::net::firewall::{FirewallSpec, ProbeFirewallSpec};
+use crate::net::proc_watcher::SplitWatchConfig;
 use crate::net::routing::{
     RoutingConfig, CONTROL_FWMARK, ONLY_VPN_FWMARK, PROBE_INNER_FWMARK,
 };
@@ -24,11 +27,35 @@ fn state_allows_probe(state: TunnelState) -> bool {
     matches!(state, TunnelState::Disconnected | TunnelState::Protected)
 }
 
+fn normalize_aliases(raw: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let norm = item.trim().to_lowercase();
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn resolve_effective_aliases(explicit: &[String], apps: &[String]) -> Vec<String> {
+    if !explicit.is_empty() {
+        return normalize_aliases(explicit);
+    }
+    let mut expanded = Vec::new();
+    for app in apps {
+        expanded.extend(app_aliases(app));
+    }
+    normalize_aliases(&expanded)
+}
+
 struct DaemonInner {
     iface: String,
     status: DaemonStatus,
     endpoint_ip: Option<Ipv4Addr>,
     endpoint_port: u16,
+    split_app_aliases: Vec<String>,
     probe_fw: Option<ProbeFirewallSpec>,
 }
 
@@ -47,6 +74,29 @@ impl DaemonInner {
             game_only_cidrs: self.status.game_only_cidrs.clone(),
             tunnel_active,
             probe: self.probe_fw.clone(),
+        }
+    }
+
+    fn split_watch_config(&self, tunnel_active: bool, drain_slices: bool) -> SplitWatchConfig {
+        let active = tunnel_active && self.status.split_mode != SplitMode::Off;
+        SplitWatchConfig {
+            mode: if tunnel_active {
+                self.status.split_mode
+            } else {
+                SplitMode::Off
+            },
+            slice_rel_path: if active {
+                self.status.split_cgroup_paths.first().cloned()
+            } else {
+                None
+            },
+            aliases: if active {
+                self.split_app_aliases.clone()
+            } else {
+                Vec::new()
+            },
+            drain_slices,
+            reset_sockets_on_reconcile: tunnel_active,
         }
     }
 
@@ -87,6 +137,7 @@ impl DaemonController {
                 },
                 endpoint_ip: None,
                 endpoint_port: 51820,
+                split_app_aliases: Vec::new(),
                 probe_fw: None,
             })),
             probe_lock: Arc::new(Mutex::new(())),
@@ -118,6 +169,7 @@ impl DaemonController {
         let prev_status = guard.status.clone();
         let prev_endpoint_ip = guard.endpoint_ip;
         let prev_endpoint_port = guard.endpoint_port;
+        let prev_split_aliases = guard.split_app_aliases.clone();
 
         guard.status.state = TunnelState::Connecting;
         guard.status.last_error = None;
@@ -127,6 +179,7 @@ impl DaemonController {
         guard.status.bypass_lan = spec.bypass_lan;
         guard.status.split_mode = spec.split_mode;
         guard.status.split_cgroup_paths = spec.split_cgroup_paths.clone();
+        guard.split_app_aliases = normalize_aliases(&spec.split_app_aliases);
         guard.status.game_only_cidrs = spec.game_only_cidrs.clone();
         guard.status.mtu = Some(spec.mtu);
         guard.endpoint_ip = Some(endpoint_ip);
@@ -142,6 +195,7 @@ impl DaemonController {
                 guard.status = prev_status;
                 guard.endpoint_ip = prev_endpoint_ip;
                 guard.endpoint_port = prev_endpoint_port;
+                guard.split_app_aliases = prev_split_aliases;
                 guard.status.last_error = Some(err.to_string());
                 return Err(err);
             }
@@ -195,11 +249,15 @@ impl DaemonController {
             } else {
                 guard.status.split_mode = prev_status.split_mode;
                 guard.status.split_cgroup_paths = prev_status.split_cgroup_paths;
+                guard.split_app_aliases = prev_split_aliases;
                 guard.status.bypass_lan = prev_status.bypass_lan;
                 guard.status.ipv6_block = prev_status.ipv6_block;
                 guard.status.state = TunnelState::Disconnected;
                 let _ = self.backends.firewall.clear_firewall();
             }
+            self.backends
+                .split_watcher
+                .update_watch(SplitWatchConfig::inactive());
             return Err(err);
         }
 
@@ -212,6 +270,9 @@ impl DaemonController {
         guard.status.address = Some(spec.address);
         guard.status.dns = spec.dns;
         self.refresh_telemetry_locked(&mut guard).await;
+        self.backends
+            .split_watcher
+            .update_watch(guard.split_watch_config(true, false));
 
         info!(
             "Tunnel protected via {} ({})",
@@ -224,6 +285,9 @@ impl DaemonController {
     pub async fn disconnect(&self, keep_killswitch: bool) -> Result<DaemonStatus> {
         self.probe_cancelled.store(true, Ordering::SeqCst);
         let mut guard = self.state.lock().await;
+        self.backends
+            .split_watcher
+            .update_watch(SplitWatchConfig::inactive());
         guard.probe_fw = None;
         let iface = guard.iface.clone();
         self.cleanup_tunnel_only_locked(&iface).await;
@@ -278,39 +342,53 @@ impl DaemonController {
 
     pub async fn update_split_tunnel(&self, cfg: SplitTunnelConfig) -> Result<DaemonStatus> {
         let mut guard = self.state.lock().await;
-        if guard.status.split_mode == cfg.mode
-            && guard.status.split_cgroup_paths == cfg.cgroup_paths
-            && guard.status.game_only_cidrs == cfg.game_only_cidrs
-        {
+        let new_aliases = if cfg.mode == SplitMode::Off {
+            Vec::new()
+        } else {
+            resolve_effective_aliases(&cfg.app_aliases, cfg.apps_for_mode(cfg.mode))
+        };
+        let routing_changed = guard.status.split_mode != cfg.mode
+            || guard.status.split_cgroup_paths != cfg.cgroup_paths
+            || guard.status.game_only_cidrs != cfg.game_only_cidrs;
+        let aliases_changed = guard.split_app_aliases != new_aliases;
+        if !routing_changed && !aliases_changed {
             return Ok(guard.status.clone());
         }
 
         guard.status.split_mode = cfg.mode;
         guard.status.split_cgroup_paths = cfg.cgroup_paths;
         guard.status.game_only_cidrs = cfg.game_only_cidrs;
+        guard.split_app_aliases = new_aliases;
 
         let tunnel_active = guard.status.state == TunnelState::Protected;
-        if tunnel_active {
-            let dns_ips: Vec<Ipv4Addr> = guard
-                .status
-                .dns
-                .iter()
-                .filter_map(|s| s.trim().parse::<Ipv4Addr>().ok())
-                .collect();
-            if let Some(ifindex) = self.backends.wg.get_ifindex(&guard.iface).await? {
-                let routing_cfg = RoutingConfig {
-                    ifindex,
-                    split_mode: guard.status.split_mode,
-                    bypass_lan: guard.status.bypass_lan,
-                    game_only_cidrs: guard.status.game_only_cidrs.clone(),
-                    dns_ips,
-                };
-                self.backends.routing.configure_routing(&routing_cfg).await?;
+        if routing_changed {
+            if tunnel_active {
+                let dns_ips: Vec<Ipv4Addr> = guard
+                    .status
+                    .dns
+                    .iter()
+                    .filter_map(|s| s.trim().parse::<Ipv4Addr>().ok())
+                    .collect();
+                if let Some(ifindex) = self.backends.wg.get_ifindex(&guard.iface).await? {
+                    let routing_cfg = RoutingConfig {
+                        ifindex,
+                        split_mode: guard.status.split_mode,
+                        bypass_lan: guard.status.bypass_lan,
+                        game_only_cidrs: guard.status.game_only_cidrs.clone(),
+                        dns_ips,
+                    };
+                    self.backends.routing.configure_routing(&routing_cfg).await?;
+                }
             }
+            self.backends
+                .firewall
+                .apply_firewall(&guard.firewall_spec(tunnel_active))?;
         }
-        self.backends
-            .firewall
-            .apply_firewall(&guard.firewall_spec(tunnel_active))?;
+        if tunnel_active {
+            self.backends
+                .split_watcher
+                .update_watch(guard.split_watch_config(true, true));
+        }
         Ok(guard.status.clone())
     }
 
@@ -687,6 +765,9 @@ impl DaemonController {
         if guard.status.state == TunnelState::Protected && !iface_exists {
             warn!("Interface {} disappeared unexpectedly!", guard.iface);
             self.probe_cancelled.store(true, Ordering::SeqCst);
+            self.backends
+                .split_watcher
+                .update_watch(SplitWatchConfig::inactive());
             guard.probe_fw = None;
             let _ = self.backends.dns.revert_dns(None).await;
             let _ = self.backends.routing.teardown_routing().await;
@@ -724,6 +805,7 @@ mod tests {
     use crate::net::dns::DnsBackend;
     use crate::net::firewall::FirewallBackend;
     use crate::net::probe::TunnelProber;
+    use crate::net::proc_watcher::NoopSplitWatcher;
     use crate::net::routing::RoutingBackend;
     use crate::net::sock_diag::SockDiagBackend;
     use crate::net::wireguard::{WgTelemetry, WireGuardBackend};
@@ -893,6 +975,7 @@ mod tests {
             routing: Arc::new(FakeRouting::default()),
             dns: Arc::new(FakeDns::default()),
             sock_diag: Arc::new(FakeSockDiag),
+            split_watcher: Arc::new(NoopSplitWatcher),
             control: Arc::new(FakeControl),
             prober,
         }
@@ -914,6 +997,7 @@ mod tests {
             bypass_lan: true,
             split_mode: SplitMode::Off,
             split_cgroup_paths: vec![],
+            split_app_aliases: vec![],
             game_only_cidrs: vec!["3.66.0.0/16".into()],
             location: Some("Frankfurt".into()),
             country: Some("Germany".into()),

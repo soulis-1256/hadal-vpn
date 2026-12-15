@@ -48,8 +48,9 @@ pub use ipc::{
 pub use platform::{BoxFuture, Clock, Sleeper, SystemClock, TokioSleeper};
 pub use servers::{fetch_wan_user_location_via_daemon, Cluster, Coordinates, UserLocation};
 pub use split_tunnel::{
-    active_slice_for_mode, app_statuses, discover_desktop_apps, ensure_user_slice_dir,
-    find_app_pids, launch_app_in_slice, move_app_to_slice, reconcile_split_slices,
+    active_slice_for_mode, app_aliases, app_statuses, discover_desktop_apps, ensure_user_slice_dir,
+    find_app_pids, launch_app_in_slice, list_proc_snapshots, move_app_to_slice,
+    parse_proc_stat_ppid, read_proc_snapshot, reconcile_split_slices, resolve_split_app_aliases,
     resolve_user_slice_cgroup_path, AppCatalog, CgroupManager, DesktopAppEntry, PolicyStore,
     ProcessInspector, ProcessSnapshot, SettingsPolicyStore, SplitAppStatus, SplitMode,
     SplitTunnelConfig, SplitTunnelManager, SysinfoProcessInspector, SystemdCgroupManager,

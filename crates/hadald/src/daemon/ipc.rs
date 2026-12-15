@@ -72,6 +72,7 @@ mod tests {
     use crate::net::dns::DnsBackend;
     use crate::net::firewall::{FirewallBackend, FirewallSpec};
     use crate::net::probe::TunnelProber;
+    use crate::net::proc_watcher::NoopSplitWatcher;
     use crate::net::routing::{RoutingBackend, RoutingConfig};
     use crate::net::sock_diag::SockDiagBackend;
     use crate::net::wireguard::{WgPeerConfig, WgTelemetry, WireGuardBackend};
@@ -128,6 +129,7 @@ mod tests {
                 routing: Arc::new(NoopRt),
                 dns: Arc::new(NoopDns),
                 sock_diag: Arc::new(NoopDiag),
+                split_watcher: Arc::new(NoopSplitWatcher),
                 control: Arc::new(NoopCtrl),
                 prober: Arc::new(NoopProber),
             },

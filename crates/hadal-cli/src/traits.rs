@@ -66,6 +66,7 @@ impl PingTool for SystemPingTool {
 pub trait SplitOps: Send + Sync {
     fn active_slice_cgroup_paths(&self, mode: SplitMode) -> Vec<String>;
     fn slice_cgroup_paths(&self, slice_name: &str) -> Vec<String>;
+    fn resolve_app_aliases(&self, apps: &[String]) -> Vec<String>;
     fn launch_in_slice(&self, app: &str, slice_name: &str) -> Result<u32>;
     fn move_to_slice_pids(&self, app: &str, slice_name: &str) -> Result<Vec<u32>>;
     fn app_statuses(&self, apps: &[String], expected_slice: Option<&str>) -> Vec<SplitAppStatus>;
@@ -110,6 +111,10 @@ impl SplitOps for CoreSplitOps {
             .ensure_user_slice_dir(slice_name)
             .into_iter()
             .collect()
+    }
+
+    fn resolve_app_aliases(&self, apps: &[String]) -> Vec<String> {
+        self.manager.resolve_aliases_for_apps(apps)
     }
 
     fn launch_in_slice(&self, app: &str, slice_name: &str) -> Result<u32> {

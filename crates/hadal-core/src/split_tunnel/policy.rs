@@ -30,6 +30,10 @@ pub struct SplitTunnelConfig {
     pub only_vpn_apps: Vec<String>,
     /// Optional explicit cgroupv2 relative paths (e.g. `user.slice/.../app-hadal_bypass.slice`).
     pub cgroup_paths: Vec<String>,
+    /// Optional resolved process aliases (binary/comm/Flatpak IDs) passed over IPC to `hadald`
+    /// so the daemon can match newly `exec`'d apps immediately without reading user XDG catalogs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_aliases: Vec<String>,
     /// Optional destination CIDRs routed exclusively via VPN in game-only split mode.
     pub game_only_cidrs: Vec<String>,
 }
@@ -43,6 +47,7 @@ impl Default for SplitTunnelConfig {
             bypass_apps: initial_bypass,
             only_vpn_apps: Vec::new(),
             cgroup_paths: Vec::new(),
+            app_aliases: Vec::new(),
             game_only_cidrs: Vec::new(),
         }
     }

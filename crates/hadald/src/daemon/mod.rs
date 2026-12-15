@@ -14,6 +14,7 @@ use crate::net::control::{ControlBackend, ControlPlane};
 use crate::net::dns::{DnsBackend, DnsManager, DnsMode};
 use crate::net::firewall::{FirewallBackend, NftablesFirewall};
 use crate::net::probe::{SystemTunnelProber, TunnelProber};
+use crate::net::proc_watcher::{KernelSplitWatcher, SplitWatcherBackend};
 use crate::net::routing::{NetlinkRouting, RoutingBackend};
 use crate::net::sock_diag::{NetlinkSockDiag, SockDiagBackend};
 use crate::net::wireguard::{netlink_handle, KernelWireGuard, WireGuardBackend};
@@ -38,6 +39,7 @@ pub struct DaemonBackends {
     pub routing: Arc<dyn RoutingBackend>,
     pub dns: Arc<dyn DnsBackend>,
     pub sock_diag: Arc<dyn SockDiagBackend>,
+    pub split_watcher: Arc<dyn SplitWatcherBackend>,
     pub control: Arc<dyn ControlBackend>,
     pub prober: Arc<dyn TunnelProber>,
 }
@@ -51,12 +53,16 @@ pub async fn run_daemon(cfg: DaemonConfig) -> Result<()> {
         &cfg.state_dir,
     ));
     let control = Arc::new(ControlPlane::start().await?);
+    let sock_diag: Arc<dyn SockDiagBackend> = Arc::new(NetlinkSockDiag);
+    let split_watcher: Arc<dyn SplitWatcherBackend> =
+        Arc::new(KernelSplitWatcher::start(sock_diag.clone()));
     let backends = DaemonBackends {
         wg: Arc::new(KernelWireGuard::new(nl.clone())),
         firewall: Arc::new(NftablesFirewall),
         routing: Arc::new(NetlinkRouting::new(nl)),
         dns,
-        sock_diag: Arc::new(NetlinkSockDiag),
+        sock_diag,
+        split_watcher,
         control,
         prober: Arc::new(SystemTunnelProber),
     };

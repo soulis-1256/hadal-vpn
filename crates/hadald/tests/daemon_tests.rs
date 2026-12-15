@@ -18,6 +18,7 @@ use hadald::net::control::ControlBackend;
 use hadald::net::dns::{dot_sni_for_ip, DnsBackend, DnsManager, DnsMode, Resolve1Client};
 use hadald::net::firewall::{render_nftables_script_with_cgroups, FirewallBackend, FirewallSpec};
 use hadald::net::probe::TunnelProber;
+use hadald::net::proc_watcher::{SplitWatchConfig, SplitWatcherBackend};
 use hadald::net::routing::{
     build_probe_routing_plan, build_routing_plan, RoutingBackend, RoutingConfig, BYPASS_FWMARK,
     CONTROL_FWMARK, HADAL_PROBE_RT_TABLE, HADAL_RT_TABLE, ONLY_VPN_FWMARK, PREF_BYPASS_RULE,
@@ -432,6 +433,17 @@ impl TunnelProber for ControlledProber {
     }
 }
 
+#[derive(Default)]
+struct RecordingSplitWatcher {
+    configs: StdMutex<Vec<SplitWatchConfig>>,
+}
+
+impl SplitWatcherBackend for RecordingSplitWatcher {
+    fn update_watch(&self, cfg: SplitWatchConfig) {
+        self.configs.lock().unwrap().push(cfg);
+    }
+}
+
 struct Harness {
     events: Arc<StdMutex<Vec<String>>>,
     wg: Arc<RecordingWg>,
@@ -439,6 +451,7 @@ struct Harness {
     routing: Arc<RecordingRouting>,
     dns: Arc<RecordingDns>,
     sock_diag: Arc<RecordingSockDiag>,
+    split_watcher: Arc<RecordingSplitWatcher>,
     control: Arc<RecordingControl>,
     prober: Arc<ControlledProber>,
 }
@@ -452,6 +465,7 @@ impl Harness {
             routing: Arc::new(RecordingRouting::with_events(events.clone())),
             dns: Arc::new(RecordingDns::with_events(events.clone())),
             sock_diag: Arc::new(RecordingSockDiag::default()),
+            split_watcher: Arc::new(RecordingSplitWatcher::default()),
             control: Arc::new(RecordingControl::default()),
             prober: Arc::new(ControlledProber::default()),
             events,
@@ -465,6 +479,7 @@ impl Harness {
             routing: self.routing.clone(),
             dns: self.dns.clone(),
             sock_diag: self.sock_diag.clone(),
+            split_watcher: self.split_watcher.clone(),
             control: self.control.clone(),
             prober: self.prober.clone(),
         }
@@ -491,6 +506,7 @@ fn sample_spec(killswitch: bool) -> ConnectSpec {
         bypass_lan: true,
         split_mode: SplitMode::Off,
         split_cgroup_paths: vec![],
+        split_app_aliases: vec![],
         game_only_cidrs: vec![],
         location: Some("Frankfurt".into()),
         country: Some("Germany".into()),
@@ -683,6 +699,7 @@ async fn set_killswitch_and_split_tunnel_updates_work_across_states() {
         .update_split_tunnel(SplitTunnelConfig {
             mode: SplitMode::Bypass,
             cgroup_paths: vec!["user.slice/browser.scope".into()],
+            app_aliases: vec!["discord".into(), "ghostty".into()],
             game_only_cidrs: vec![],
             ..Default::default()
         })
@@ -690,6 +707,33 @@ async fn set_killswitch_and_split_tunnel_updates_work_across_states() {
         .unwrap();
     assert_eq!(cleared.split_mode, SplitMode::Bypass);
     assert!(cleared.game_only_cidrs.is_empty());
+    let last_watch = h.split_watcher.configs.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last_watch.mode, SplitMode::Bypass);
+    assert_eq!(
+        last_watch.slice_rel_path.as_deref(),
+        Some("user.slice/browser.scope")
+    );
+    assert_eq!(last_watch.aliases, vec!["discord", "ghostty"]);
+    assert!(last_watch.reset_sockets_on_reconcile);
+
+    // Updating only the app alias list refreshes split_watcher without needlessly reapplying firewall/routing
+    let fw_before_alias_only = h.fw.applied.lock().unwrap().len();
+    let rt_before_alias_only = h.routing.configs.lock().unwrap().len();
+    ctrl.update_split_tunnel(SplitTunnelConfig {
+        mode: SplitMode::Bypass,
+        cgroup_paths: vec!["user.slice/browser.scope".into()],
+        app_aliases: vec!["discord".into(), "ghostty".into(), "steam".into()],
+        game_only_cidrs: vec![],
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.fw.applied.lock().unwrap().len(), fw_before_alias_only);
+    assert_eq!(h.routing.configs.lock().unwrap().len(), rt_before_alias_only);
+    assert_eq!(
+        h.split_watcher.configs.lock().unwrap().last().unwrap().aliases,
+        vec!["discord", "ghostty", "steam"]
+    );
 
     // Toggling killswitch off while Protected keeps state Protected while refreshing firewall
     let still_up = ctrl.set_killswitch(false, true, false).await.unwrap();

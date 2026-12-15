@@ -515,6 +515,7 @@ fn settings_store_migrates_legacy_split_lists_and_roundtrips() {
             bypass_apps: vec!["steam".into()],
             only_vpn_apps: vec!["firefox".into()],
             cgroup_paths: vec!["user.slice/custom.slice".into()],
+            app_aliases: Vec::new(),
             game_only_cidrs: vec!["3.66.0.0/16".into()],
         },
         ..AppSettings::default()

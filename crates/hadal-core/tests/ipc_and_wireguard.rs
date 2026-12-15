@@ -180,6 +180,7 @@ fn daemon_request_and_response_serde_roundtrip_all_variants() {
             bypass_lan: true,
             split_mode: SplitMode::OnlyVpn,
             split_cgroup_paths: vec!["user.slice/app-hadal_vpn.slice".into()],
+            split_app_aliases: vec!["discord".into(), "ghostty".into()],
             game_only_cidrs: vec!["3.66.0.0/16".into()],
             location: Some("Frankfurt".into()),
             country: Some("Germany".into()),

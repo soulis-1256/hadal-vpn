@@ -193,6 +193,9 @@ impl SplitOps for FakeSplitOps {
     fn slice_cgroup_paths(&self, slice_name: &str) -> Vec<String> {
         vec![format!("user.slice/{slice_name}")]
     }
+    fn resolve_app_aliases(&self, apps: &[String]) -> Vec<String> {
+        apps.to_vec()
+    }
     fn launch_in_slice(&self, app: &str, slice_name: &str) -> Result<u32> {
         self.launches
             .lock()
@@ -432,6 +435,7 @@ fn cluster_matching_prefers_dynamic_over_static_and_builds_spec() {
         bypass_lan: true,
         split_mode: SplitMode::Bypass,
         split_cgroup_paths: vec!["user.slice/app-hadal_bypass.slice".into()],
+        split_app_aliases: vec!["discord".into(), "ghostty".into()],
         game_only_cidrs: vec!["3.66.90.0/24".into()],
     });
     assert_eq!(spec.cluster_id.as_deref(), Some("de-fra"));

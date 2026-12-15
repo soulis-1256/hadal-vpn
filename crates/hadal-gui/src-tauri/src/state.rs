@@ -246,6 +246,16 @@ impl AppController {
             settings.split_tunnel.mode,
             &settings.split_tunnel.cgroup_paths,
         );
+        let split_app_aliases = self
+            .services
+            .settings_split
+            .resolve_app_aliases(
+                settings
+                    .split_tunnel
+                    .apps_for_mode(settings.split_tunnel.mode)
+                    .to_vec(),
+            )
+            .await;
 
         let spec = ConnectSpec {
             cluster_id: Some(cluster.id.clone()),
@@ -262,6 +272,7 @@ impl AppController {
             bypass_lan: settings.bypass_lan,
             split_mode: settings.split_tunnel.mode,
             split_cgroup_paths: split_cgroups,
+            split_app_aliases,
             game_only_cidrs,
             location: cluster.location.clone(),
             country: cluster.country.clone(),
@@ -349,6 +360,7 @@ impl AppController {
     ) -> Result<AppSettings, String> {
         let prev = self.services.settings_split.load_settings();
         settings.split_tunnel.sync_active_apps();
+        settings.split_tunnel.app_aliases.clear();
         settings.split_tunnel.cgroup_paths = self.build_split_cgroups(
             settings.split_tunnel.mode,
             &settings.split_tunnel.cgroup_paths,
@@ -360,6 +372,11 @@ impl AppController {
             .apps_for_mode(settings.split_tunnel.mode)
             .to_vec();
         let mode = settings.split_tunnel.mode;
+        let resolved_aliases = self
+            .services
+            .settings_split
+            .resolve_app_aliases(active_apps.clone())
+            .await;
         let moved_pids = self
             .services
             .settings_split
@@ -375,6 +392,7 @@ impl AppController {
         };
 
         let mut split_req = settings.split_tunnel.clone();
+        split_req.app_aliases = resolved_aliases;
         if split_req.game_only_cidrs.is_empty() && !cur_status.game_only_cidrs.is_empty() {
             split_req.game_only_cidrs = cur_status.game_only_cidrs;
         }
@@ -567,6 +585,11 @@ impl AppController {
 
         if let Ok(cur_status) = self.services.daemon.query_status().await {
             let mut split_req = settings.split_tunnel.clone();
+            split_req.app_aliases = self
+                .services
+                .settings_split
+                .resolve_app_aliases(split_req.apps_for_mode(mode).to_vec())
+                .await;
             if split_req.game_only_cidrs.is_empty() && !cur_status.game_only_cidrs.is_empty() {
                 split_req.game_only_cidrs = cur_status.game_only_cidrs;
             }
@@ -588,32 +611,6 @@ impl AppController {
         let env = self.fetch_envelope().await;
         self.maybe_notify_connected(env.reachable, &env.status, false)
             .await;
-
-        let cfg = self.services.settings_split.load_settings();
-        let active_apps = cfg
-            .split_tunnel
-            .apps_for_mode(cfg.split_tunnel.mode)
-            .to_vec();
-
-        if env.reachable
-            && matches!(
-                env.status.state,
-                TunnelState::Protected | TunnelState::Connecting
-            )
-        {
-            let moved_pids = self
-                .services
-                .settings_split
-                .reconcile_split_slices(active_apps, cfg.split_tunnel.mode)
-                .await;
-            if !moved_pids.is_empty() && env.status.state == TunnelState::Protected {
-                let _ = self
-                    .services
-                    .daemon
-                    .send(DaemonRequest::ResetAppSockets { pids: moved_pids })
-                    .await;
-            }
-        }
 
         let key = format!(
             "{}:{:?}:{}:{}:{}:{:?}:{}:{}:{}",
@@ -785,6 +782,9 @@ mod tests {
         fn ensure_user_slice_dir(&self, slice: &str) -> Option<String> {
             Some(format!("user.slice/app.slice/{slice}"))
         }
+        fn resolve_app_aliases(&self, apps: Vec<String>) -> BoxFuture<'_, Vec<String>> {
+            Box::pin(async move { apps })
+        }
         fn reconcile_split_slices(&self, _apps: Vec<String>, _mode: SplitMode) -> BoxFuture<'_, Vec<u32>> {
             Box::pin(async { self.moved_pids.lock().unwrap().clone() })
         }
@@ -935,7 +935,7 @@ mod tests {
         assert!(h.notifier.notes.lock().unwrap().is_empty());
         assert_eq!(h.emitter.events.lock().unwrap().len(), 1);
 
-        // Transition to Protected emits event, updates tray, notifies once, and resets moved PIDs
+        // Transition to Protected emits event, updates tray, and notifies once (split watching is daemon-owned)
         *h.daemon.status.lock().unwrap() = DaemonStatus {
             state: TunnelState::Protected,
             cluster_id: Some("de-fra".into()),
@@ -952,12 +952,12 @@ mod tests {
             "Connected to Frankfurt, Germany"
         );
         assert!(h.tray.updates.lock().unwrap().contains(&TunnelState::Protected));
-        assert!(h
+        assert!(!h
             .daemon
             .sent_requests
             .lock()
             .unwrap()
             .iter()
-            .any(|r| matches!(r, DaemonRequest::ResetAppSockets { pids } if pids == &[444])));
+            .any(|r| matches!(r, DaemonRequest::ResetAppSockets { .. })));
     }
 }

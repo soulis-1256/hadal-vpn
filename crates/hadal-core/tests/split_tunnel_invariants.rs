@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hadal_core::split_tunnel::{
     derive_slice_rel_path, find_matching_pids_by_aliases, is_in_slice_child_cgroup,
-    parse_desktop_file, parse_self_cgroup_v2, process_matches, resolve_aliases_with_entries,
-    split_exec_tokens, AppCatalog, CgroupManager, DesktopAppEntry, ProcessInspector,
-    ProcessSnapshot, SplitTunnelManager, SystemdCgroupManager, XdgAppCatalog, TRACKED_LEAF_CGROUP,
+    list_proc_snapshots_from, parse_desktop_file, parse_proc_stat_ppid, parse_self_cgroup_v2,
+    process_matches, read_proc_snapshot_from, resolve_aliases_with_entries, split_exec_tokens,
+    AppCatalog, CgroupManager, DesktopAppEntry, ProcessInspector, ProcessSnapshot,
+    SplitTunnelManager, SystemdCgroupManager, XdgAppCatalog, TRACKED_LEAF_CGROUP,
 };
 use hadal_core::{
     active_slice_for_mode, Result, HadalError, SplitMode, SplitTunnelConfig, BYPASS_SLICE,
@@ -268,6 +269,7 @@ fn process_matching_excludes_self_pid1_threads_and_matches_flatpak() {
     let procs = vec![
         ProcessSnapshot {
             pid: 1,
+            ppid: Some(0),
             name: "discord".into(),
             exe: None,
             cmd: vec![],
@@ -275,6 +277,7 @@ fn process_matching_excludes_self_pid1_threads_and_matches_flatpak() {
         },
         ProcessSnapshot {
             pid: 999, // self_pid
+            ppid: Some(301),
             name: "discord".into(),
             exe: None,
             cmd: vec![],
@@ -282,6 +285,7 @@ fn process_matching_excludes_self_pid1_threads_and_matches_flatpak() {
         },
         ProcessSnapshot {
             pid: 200,
+            ppid: Some(301),
             name: "discord".into(),
             exe: None,
             cmd: vec![],
@@ -289,6 +293,7 @@ fn process_matching_excludes_self_pid1_threads_and_matches_flatpak() {
         },
         ProcessSnapshot {
             pid: 300,
+            ppid: Some(1),
             name: "flatpak-session".into(),
             exe: Some(PathBuf::from("/usr/bin/flatpak")),
             cmd: vec![
@@ -300,6 +305,7 @@ fn process_matching_excludes_self_pid1_threads_and_matches_flatpak() {
         },
         ProcessSnapshot {
             pid: 301,
+            ppid: Some(1),
             name: "Discord".into(),
             exe: Some(PathBuf::from("/opt/discord/Discord")),
             cmd: vec!["/opt/discord/Discord".into()],
@@ -310,6 +316,87 @@ fn process_matching_excludes_self_pid1_threads_and_matches_flatpak() {
     assert!(process_matches(&aliases, &procs[3]));
     let matched = find_matching_pids_by_aliases(&procs, &aliases, 999);
     assert_eq!(matched, vec![300, 301]);
+}
+
+#[test]
+fn matching_pids_walks_descendant_ppid_tree_and_reads_proc_snapshots() {
+    // Ghostty -> fish -> agy (different binary names, child/grandchild) + unrelated sibling + cycle guard
+    let procs = vec![
+        ProcessSnapshot {
+            pid: 7034,
+            ppid: Some(4274),
+            name: "ghostty".into(),
+            exe: Some(PathBuf::from("/usr/bin/ghostty")),
+            cmd: vec!["/usr/bin/ghostty".into()],
+            is_thread: false,
+        },
+        ProcessSnapshot {
+            pid: 7133,
+            ppid: Some(7034),
+            name: "fish".into(),
+            exe: Some(PathBuf::from("/usr/bin/fish")),
+            cmd: vec!["/usr/bin/fish".into()],
+            is_thread: false,
+        },
+        ProcessSnapshot {
+            pid: 9314,
+            ppid: Some(7133),
+            name: "agy".into(),
+            exe: Some(PathBuf::from("/home/user/.local/bin/agy")),
+            cmd: vec!["agy".into()],
+            is_thread: false,
+        },
+        ProcessSnapshot {
+            pid: 9315,
+            ppid: Some(9314),
+            name: "agy-thread".into(),
+            exe: None,
+            cmd: vec![],
+            is_thread: true,
+        },
+        ProcessSnapshot {
+            pid: 4274,
+            ppid: Some(1),
+            name: "Hyprland".into(),
+            exe: Some(PathBuf::from("/usr/bin/Hyprland")),
+            cmd: vec!["Hyprland".into()],
+            is_thread: false,
+        },
+        ProcessSnapshot {
+            pid: 8888, // self_pid inside ghostty must still be excluded
+            ppid: Some(7133),
+            name: "hadal-cli".into(),
+            exe: Some(PathBuf::from("/usr/local/bin/hadal-cli")),
+            cmd: vec!["hadal-cli".into()],
+            is_thread: false,
+        },
+    ];
+
+    let matched = find_matching_pids_by_aliases(&procs, &["ghostty".into()], 8888);
+    assert_eq!(matched, vec![7034, 7133, 9314]);
+
+    // Parse `/proc/<pid>/stat` including spaces and closing parentheses in `comm`
+    assert_eq!(
+        parse_proc_stat_ppid("9314 (my (weird) app) S 7133 9314 7133 0 -1 4194304"),
+        Some(7133)
+    );
+    assert_eq!(parse_proc_stat_ppid("malformed"), None);
+
+    // Direct `/proc` snapshot reader + enumerator
+    let fake_proc = TempDir::new("fakeproc");
+    let pdir = fake_proc.path().join("4200");
+    std::fs::create_dir_all(&pdir).unwrap();
+    std::fs::write(pdir.join("comm"), "Discord\n").unwrap();
+    std::fs::write(pdir.join("stat"), "4200 (Discord) S 1506 4200 1506 0 -1\n").unwrap();
+    std::fs::write(pdir.join("cmdline"), b"/opt/discord/Discord\0--url\0").unwrap();
+    std::fs::create_dir_all(fake_proc.path().join("not-a-pid")).unwrap();
+
+    let snap = read_proc_snapshot_from(fake_proc.path(), 4200).expect("snapshot");
+    assert_eq!(snap.pid, 4200);
+    assert_eq!(snap.ppid, Some(1506));
+    assert_eq!(snap.name, "Discord");
+    assert_eq!(snap.cmd, vec!["/opt/discord/Discord", "--url"]);
+    assert_eq!(list_proc_snapshots_from(fake_proc.path()), vec![snap]);
 }
 
 #[test]
@@ -335,6 +422,7 @@ fn split_tunnel_manager_reconciles_slices_detects_statuses_and_launches() {
     let procs = vec![
         ProcessSnapshot {
             pid: 101,
+            ppid: Some(1),
             name: "steam".into(),
             exe: Some(PathBuf::from("/usr/bin/steam")),
             cmd: vec!["/usr/bin/steam".into()],
@@ -342,6 +430,7 @@ fn split_tunnel_manager_reconciles_slices_detects_statuses_and_launches() {
         },
         ProcessSnapshot {
             pid: 202,
+            ppid: Some(1),
             name: "firefox".into(),
             exe: Some(PathBuf::from("/usr/lib/firefox/firefox")),
             cmd: vec!["/usr/lib/firefox/firefox".into()],

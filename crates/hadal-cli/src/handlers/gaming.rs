@@ -87,6 +87,9 @@ pub async fn handle_gaming(
         let split_cgroup_paths = ctx
             .split
             .active_slice_cgroup_paths(settings.split_tunnel.mode);
+        let split_app_aliases = ctx
+            .split
+            .resolve_app_aliases(settings.split_tunnel.apps_for_mode(settings.split_tunnel.mode));
 
         let spec = build_connect_spec(ConnectSpecInput {
             cluster: &cluster,
@@ -100,6 +103,7 @@ pub async fn handle_gaming(
             bypass_lan: settings.bypass_lan,
             split_mode: settings.split_tunnel.mode,
             split_cgroup_paths,
+            split_app_aliases,
             game_only_cidrs: game_cidrs,
         });
         ctx.println(format!(
