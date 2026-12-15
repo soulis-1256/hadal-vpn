@@ -315,7 +315,7 @@ pub fn render_nftables_script_with_cgroups(spec: &FirewallSpec, valid_cgroups: &
 
                 if spec.bypass_lan {
                     out.push_str(
-                        "    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 224.0.0.0/4, 255.255.255.255 } accept\n",
+                        "    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } accept\n",
                     );
                 }
             }

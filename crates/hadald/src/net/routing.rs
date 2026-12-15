@@ -20,9 +20,35 @@ pub const ONLY_VPN_FWMARK: u32 = 0xca81;
 pub const PREF_PROBE_RULE: u32 = 5181;
 pub const PREF_CONTROL_RULE: u32 = 5182;
 pub const PREF_BYPASS_RULE: u32 = 5185;
+pub const PREF_DNS_RULE: u32 = 5188;
 pub const PREF_LAN_SUPPRESS_RULE: u32 = 5190;
-pub const PREF_DNS_RULE: u32 = 5195;
+pub const PREF_LAN_BYPASS_RULE: u32 = 5192;
 pub const PREF_TUNNEL_RULE: u32 = 5200;
+
+/// Explicit IPv4 LAN, link-local, multicast, and limited-broadcast CIDRs bypassed via `main`
+/// when `bypass_lan` is enabled. Mirrors `firewall.rs`'s killswitch LAN allowlist (excluding
+/// `100.64.0.0/10` CGNAT so ISP CGNAT targets do not leak via `main`'s `/0` default route;
+/// directly-connected Tailscale/CGNAT subnets still bypass via `PREF_LAN_SUPPRESS_RULE`).
+pub const LAN_BYPASS_CIDRS: [(Ipv4Addr, u8); 6] = [
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+    (Ipv4Addr::new(224, 0, 0, 0), 4),
+    (Ipv4Addr::new(255, 255, 255, 255), 32),
+];
+
+fn is_in_lan_bypass_cidrs(ip: Ipv4Addr) -> bool {
+    let bits = u32::from(ip);
+    LAN_BYPASS_CIDRS.iter().any(|&(net, prefix)| {
+        let mask = if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix)
+        };
+        (bits & mask) == (u32::from(net) & mask)
+    })
+}
 
 /// Desired policy-routing configuration for a WireGuard tunnel session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +200,20 @@ pub fn build_routing_plan(cfg: &RoutingConfig) -> Result<RoutingPlan> {
     }
 
     if cfg.bypass_lan && cfg.game_only_cidrs.is_empty() {
+        // Pin private/RFC1918 tunnel DNS servers (e.g. 10.x.x.x) into the VPN table BEFORE
+        // the LAN CIDR bypass rules so VPN DNS never leaks or breaks under `bypass_lan`.
+        for dns in &cfg.dns_ips {
+            if is_in_lan_bypass_cidrs(*dns) {
+                rules.push(PlannedRule {
+                    priority: PREF_DNS_RULE,
+                    table: HADAL_RT_TABLE,
+                    fwmark: Some(WG_FWMARK),
+                    invert: true,
+                    dest_prefix: Some((*dns, 32)),
+                    suppress_prefixlen_zero: false,
+                });
+            }
+        }
         rules.push(PlannedRule {
             priority: PREF_LAN_SUPPRESS_RULE,
             table: 254,
@@ -182,6 +222,16 @@ pub fn build_routing_plan(cfg: &RoutingConfig) -> Result<RoutingPlan> {
             dest_prefix: None,
             suppress_prefixlen_zero: true,
         });
+        for (addr, prefix) in LAN_BYPASS_CIDRS {
+            rules.push(PlannedRule {
+                priority: PREF_LAN_BYPASS_RULE,
+                table: 254,
+                fwmark: None,
+                invert: false,
+                dest_prefix: Some((addr, prefix)),
+                suppress_prefixlen_zero: false,
+            });
+        }
     }
 
     rules.push(PlannedRule {
@@ -444,18 +494,74 @@ mod tests {
 
         assert_eq!(plan.routes, vec![(Ipv4Addr::UNSPECIFIED, 0)]);
         let priorities: Vec<u32> = plan.rules.iter().map(|r| r.priority).collect();
-        assert_eq!(
-            priorities,
-            vec![
-                PREF_CONTROL_RULE,
-                PREF_BYPASS_RULE,
-                PREF_LAN_SUPPRESS_RULE,
-                PREF_TUNNEL_RULE
-            ]
-        );
-        assert!(priorities.windows(2).all(|w| w[0] < w[1]));
+        let mut expected = vec![
+            PREF_CONTROL_RULE,
+            PREF_BYPASS_RULE,
+            PREF_LAN_SUPPRESS_RULE,
+        ];
+        expected.extend(std::iter::repeat_n(
+            PREF_LAN_BYPASS_RULE,
+            LAN_BYPASS_CIDRS.len(),
+        ));
+        expected.push(PREF_TUNNEL_RULE);
+        assert_eq!(priorities, expected);
+        assert!(priorities.windows(2).all(|w| w[0] <= w[1]));
         assert!(*priorities.last().unwrap() < RT_RULE_PREF_MAIN);
         assert!(plan.rules.last().unwrap().invert);
+        // Verify multicast (mDNS/SSDP) and broadcast bypass via main without suppress_prefixlength 0
+        assert!(plan.rules.iter().any(|r| {
+            r.priority == PREF_LAN_BYPASS_RULE
+                && r.table == 254
+                && r.dest_prefix == Some((Ipv4Addr::new(224, 0, 0, 0), 4))
+                && !r.suppress_prefixlen_zero
+        }));
+        assert!(plan.rules.iter().any(|r| {
+            r.priority == PREF_LAN_BYPASS_RULE
+                && r.table == 254
+                && r.dest_prefix == Some((Ipv4Addr::new(255, 255, 255, 255), 32))
+                && !r.suppress_prefixlen_zero
+        }));
+    }
+
+    #[test]
+    fn bypass_lan_pins_private_vpn_dns_above_lan_cidr_rules() {
+        let tunnel_dns = Ipv4Addr::new(10, 14, 0, 1);
+        let plan = build_routing_plan(&RoutingConfig {
+            ifindex: 7,
+            split_mode: SplitMode::Off,
+            bypass_lan: true,
+            game_only_cidrs: vec![],
+            dns_ips: vec![tunnel_dns, Ipv4Addr::new(1, 1, 1, 1)],
+        })
+        .unwrap();
+
+        let dns_idx = plan
+            .rules
+            .iter()
+            .position(|r| {
+                r.priority == PREF_DNS_RULE
+                    && r.table == HADAL_RT_TABLE
+                    && r.dest_prefix == Some((tunnel_dns, 32))
+            })
+            .expect("private VPN DNS must be pinned to HADAL_RT_TABLE");
+        let lan_idx = plan
+            .rules
+            .iter()
+            .position(|r| {
+                r.priority == PREF_LAN_BYPASS_RULE
+                    && r.dest_prefix == Some((Ipv4Addr::new(10, 0, 0, 0), 8))
+            })
+            .expect("10.0.0.0/8 LAN bypass rule must exist");
+        assert!(dns_idx < lan_idx);
+        const {
+            assert!(PREF_DNS_RULE < PREF_LAN_SUPPRESS_RULE);
+            assert!(PREF_DNS_RULE < PREF_LAN_BYPASS_RULE);
+        }
+        // Public DNS (1.1.1.1) does not need a special override rule outside OnlyVpn mode.
+        assert!(!plan
+            .rules
+            .iter()
+            .any(|r| r.dest_prefix == Some((Ipv4Addr::new(1, 1, 1, 1), 32))));
     }
 
     #[test]
