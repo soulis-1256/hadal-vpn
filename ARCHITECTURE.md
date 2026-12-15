@@ -62,7 +62,7 @@ crates/
 ## 3. Layer-3 Split Tunneling (`cgroupv2` + `nftables` + `SOCK_DIAG`)
 
 * **App Bypass / VPN-Only:** Applications launch via `systemd-run --user --scope --slice=app-hadal_bypass.slice <app>` or are moved automatically by `hadald`'s `NETLINK_CONNECTOR` (`PROC_EVENT_FORK`/`EXEC`/`EXIT`) process watcher + `ppid` descendant tree reconciliation into `app-hadal_bypass.slice/tracked` / `app-hadal_vpn.slice/tracked` (and back to `app-hadal_default.slice/tracked` when removed), placing newly launched apps into their split slice in `<1ms` before sockets open and keeping child processes (e.g. terminal shells, Proton games) inside the parent's slice. `hadald` loads an atomic `nftables` mangle chain matching `socket cgroupv2` (`0xca80` bypass / `0xca81` only-VPN) and resets stale pre-existing TCP/UDP/QUIC sockets across moved PIDs in-process using `NETLINK_SOCK_DIAG` (`SOCK_DESTROY`).
-* **LAN & Tailscale Safety:** Optional `bypass_lan` preserves RFC1918 + `100.64.0.0/10` routes in `main` (while blocking port `53`/`853` leaks to LAN resolvers).
+* **LAN & Tailscale Safety:** Optional `bypass_lan` preserves RFC1918, link-local (`169.254.0.0/16`), multicast (`224.0.0.0/4` for mDNS/SSDP), limited broadcast (`255.255.255.255/32`), and directly-connected `100.64.0.0/10` routes in `main` while pinning private tunnel DNS servers to the WireGuard table (`PREF_DNS_RULE = 5188`) and blocking port `53`/`853` leaks to LAN resolvers.
 * **Game-Only Split Routing:** Optional `game_only_cidrs` mode adds only the target game server `/24` prefixes to WireGuard's routing table (`51839`), keeping all other traffic on the direct ISP path.
 
 ---
