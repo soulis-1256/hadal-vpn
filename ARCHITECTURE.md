@@ -44,11 +44,13 @@ crates/
 │     resolv-conf` for isolated netns testing)                      │
 │  5. Control Proxy (`CONTROL_FWMARK = 0xca6d`) for WAN probes     │
 │     and API reconnects under `KillswitchLocked`                   │
+│  6. Process Watcher (`NETLINK_CONNECTOR` `PROC_EVENT_EXEC`/`FORK`)│
+│     for sub-millisecond split-tunnel cgroup placement             │
 └───────────────────────────────────────────────────────────────────┘
 ```
 
 ### Daemon & Backend Dependency Injection
-* **`hadald` (`DaemonController`)**: Injects `WireGuardBackend`, `FirewallBackend`, `RoutingBackend`, `DnsBackend`, `SockDiagBackend`, `ControlBackend`, and `TunnelProber` traits so connect/rollback, killswitch locking, split-tunnel handoff, and IPC framing run deterministically in-memory without root or netns. `VerifyGamingTunnels` executes outside the state mutex so status queries and reconnects never stall.
+* **`hadald` (`DaemonController`)**: Injects `WireGuardBackend`, `FirewallBackend`, `RoutingBackend`, `DnsBackend`, `SockDiagBackend`, `SplitWatcherBackend`, `ControlBackend`, and `TunnelProber` traits so connect/rollback, killswitch locking, split-tunnel handoff, and IPC framing run deterministically in-memory without root or netns. `VerifyGamingTunnels` executes outside the state mutex so status queries and reconnects never stall.
 * **`hadal-gui/src-tauri` (`AppController`)**: Injects `AccountApi`, `DaemonBridge`, `SettingsAndSplitBackend`, `TrayUpdater`, `StatusEmitter`, `NotificationTransport`, `SniWatcherChecker`, and `HyprlandTransport` traits so command orchestration, polling, notifications, and Hyprland popover snapping are unit-testable without a live daemon, compositor, or D-Bus session.
 
 ### Surfshark Client Engine (`hadal-core`)
@@ -59,7 +61,7 @@ crates/
 
 ## 3. Layer-3 Split Tunneling (`cgroupv2` + `nftables` + `SOCK_DIAG`)
 
-* **App Bypass / VPN-Only:** Applications launch via `systemd-run --user --scope --slice=app-hadal_bypass.slice <app>` (or move existing PIDs into `app-hadal_bypass.slice/tracked` / `app-hadal_vpn.slice/tracked`, and back to `app-hadal_default.slice/tracked` when removed). `hadald` loads an atomic `nftables` mangle chain matching `socket cgroupv2` (`0xca80` bypass / `0xca81` only-VPN) and resets stale pre-existing TCP/UDP/QUIC sockets across moved PIDs in-process using `NETLINK_SOCK_DIAG` (`SOCK_DESTROY`).
+* **App Bypass / VPN-Only:** Applications launch via `systemd-run --user --scope --slice=app-hadal_bypass.slice <app>` or are moved automatically by `hadald`'s `NETLINK_CONNECTOR` (`PROC_EVENT_FORK`/`EXEC`/`EXIT`) process watcher + `ppid` descendant tree reconciliation into `app-hadal_bypass.slice/tracked` / `app-hadal_vpn.slice/tracked` (and back to `app-hadal_default.slice/tracked` when removed), placing newly launched apps into their split slice in `<1ms` before sockets open and keeping child processes (e.g. terminal shells, Proton games) inside the parent's slice. `hadald` loads an atomic `nftables` mangle chain matching `socket cgroupv2` (`0xca80` bypass / `0xca81` only-VPN) and resets stale pre-existing TCP/UDP/QUIC sockets across moved PIDs in-process using `NETLINK_SOCK_DIAG` (`SOCK_DESTROY`).
 * **LAN & Tailscale Safety:** Optional `bypass_lan` preserves RFC1918 + `100.64.0.0/10` routes in `main` (while blocking port `53`/`853` leaks to LAN resolvers).
 * **Game-Only Split Routing:** Optional `game_only_cidrs` mode adds only the target game server `/24` prefixes to WireGuard's routing table (`51839`), keeping all other traffic on the direct ISP path.
 
