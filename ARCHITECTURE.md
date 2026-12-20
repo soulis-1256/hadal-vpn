@@ -35,7 +35,10 @@ crates/
 │  1. WireGuard (wireguard-control): kernel `hadal-wg` + fwmark     │
 │  2. Routing (rtnetlink): table 51839 + priority policy rules      │
 │  3. Firewall (nftables `table inet hadal_vpn`):                   │
-│       - Airtight Killswitch (`policy drop` outside `hadal-wg`)    │
+│       - Airtight Killswitch (`policy drop` outside `hadal-wg`,    │
+│         persisted to `/var/lib/hadald/killswitch.json` and armed  │
+│         `Before=network-pre.target` via `Type=notify` `READY=1`)  │
+│       - DHCPv4 Client Allow (`udp 68 -> 67`) even without LAN     │
 │       - IPv6 Leak Lock (rejects non-loopback IPv6 on WAN)         │
 │       - DNS Leak Lock (drops non-tunnel UDP/TCP 53 & DoT 853)     │
 │       - Split Tunneling (`socket cgroupv2` -> `0xca80` / `0xca81`)│
