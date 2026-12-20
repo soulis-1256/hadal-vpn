@@ -25,7 +25,7 @@ use hadald::net::routing::{
     PREF_CONTROL_RULE, PREF_DNS_RULE, PREF_LAN_SUPPRESS_RULE, PREF_PROBE_RULE, PREF_TUNNEL_RULE,
     PROBE_INNER_FWMARK,
 };
-use hadald::net::sock_diag::SockDiagBackend;
+use hadald::net::sock_diag::{SockDiagBackend, WanResetFilter};
 use hadald::net::wireguard::{WgPeerConfig, WgTelemetry, WireGuardBackend, WG_FWMARK};
 use tokio::sync::{watch, Notify};
 
@@ -302,6 +302,8 @@ impl DnsBackend for RecordingDns {
 #[derive(Default)]
 struct RecordingSockDiag {
     calls: StdMutex<Vec<Vec<u32>>>,
+    tunnel_resets: StdMutex<Vec<Ipv4Addr>>,
+    wan_resets: StdMutex<Vec<WanResetFilter>>,
     return_count: StdMutex<Option<usize>>,
 }
 
@@ -312,6 +314,16 @@ impl SockDiagBackend for RecordingSockDiag {
             .lock()
             .unwrap()
             .unwrap_or_else(|| pids.len() * 2)
+    }
+
+    fn reset_tunnel_sockets(&self, tunnel_ip: Ipv4Addr) -> usize {
+        self.tunnel_resets.lock().unwrap().push(tunnel_ip);
+        1
+    }
+
+    fn reset_stale_wan_sockets(&self, filter: &WanResetFilter) -> usize {
+        self.wan_resets.lock().unwrap().push(filter.clone());
+        2
     }
 }
 
@@ -1206,6 +1218,68 @@ async fn boot_killswitch_persists_across_shutdown_and_clears_when_disabled() {
         DaemonResponse::Ok
     ));
     task3.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn tunnel_transitions_reset_stale_wan_and_tunnel_sockets() {
+    let h = Harness::new();
+    let ctrl = h.controller();
+
+    // 1. Connect in Bypass mode -> resets non-bypassed WAN sockets with bypass exclusions, no tunnel-IP reset
+    let mut bypass_spec = sample_spec(true);
+    bypass_spec.split_mode = SplitMode::Bypass;
+    bypass_spec.split_cgroup_paths =
+        vec!["user.slice/user-1000.slice/app.slice/app-hadal_bypass.slice".into()];
+    bypass_spec.split_app_aliases = vec!["discord".into(), "zen".into()];
+    ctrl.connect(bypass_spec.clone()).await.unwrap();
+
+    assert!(h.sock_diag.tunnel_resets.lock().unwrap().is_empty());
+    {
+        let wan = h.sock_diag.wan_resets.lock().unwrap();
+        assert_eq!(wan.len(), 1);
+        assert_eq!(wan[0].tunnel_ip, Some(Ipv4Addr::new(10, 14, 0, 2)));
+        assert_eq!(wan[0].endpoint_ip, Some(Ipv4Addr::new(138, 199, 19, 164)));
+        assert_eq!(wan[0].exclude_cgroup_paths, bypass_spec.split_cgroup_paths);
+        assert_eq!(
+            wan[0].exclude_app_aliases,
+            vec!["discord".to_string(), "zen".to_string()]
+        );
+        assert!(wan[0].include_ipv6);
+    }
+
+    // 2. Switching exit server -> resets stale 10.14.0.2 flows from previous endpoint
+    let mut switch_spec = bypass_spec.clone();
+    switch_spec.endpoint_ip = "89.187.168.239".into();
+    ctrl.connect(switch_spec).await.unwrap();
+    assert_eq!(
+        *h.sock_diag.tunnel_resets.lock().unwrap(),
+        vec![Ipv4Addr::new(10, 14, 0, 2)]
+    );
+
+    // 3. Disconnect -> resets stale 10.14.0.2 flows so apps reconnect immediately
+    ctrl.disconnect(false).await.unwrap();
+    assert_eq!(
+        *h.sock_diag.tunnel_resets.lock().unwrap(),
+        vec![Ipv4Addr::new(10, 14, 0, 2), Ipv4Addr::new(10, 14, 0, 2)]
+    );
+
+    // 4. OnlyVpn connect -> must NOT sweep general WAN sockets
+    let wan_before = h.sock_diag.wan_resets.lock().unwrap().len();
+    let mut only_vpn_spec = sample_spec(true);
+    only_vpn_spec.split_mode = SplitMode::OnlyVpn;
+    ctrl.connect(only_vpn_spec).await.unwrap();
+    assert_eq!(h.sock_diag.wan_resets.lock().unwrap().len(), wan_before);
+
+    // 5. Unexpected interface disappearance -> resets stale 10.14.0.2 sockets
+    *h.wg.ifindex.lock().unwrap() = None;
+    let dropped = ctrl.status().await;
+    assert_eq!(dropped.state, TunnelState::KillswitchLocked);
+    assert_eq!(h.sock_diag.tunnel_resets.lock().unwrap().len(), 3);
+
+    // 6. Shutdown while connected -> resets stale 10.14.0.2 sockets cleanly
+    ctrl.connect(sample_spec(true)).await.unwrap();
+    ctrl.shutdown().await;
+    assert_eq!(h.sock_diag.tunnel_resets.lock().unwrap().len(), 4);
 }
 
 #[test]

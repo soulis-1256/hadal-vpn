@@ -23,9 +23,14 @@ use crate::net::proc_watcher::SplitWatchConfig;
 use crate::net::routing::{
     RoutingConfig, CONTROL_FWMARK, ONLY_VPN_FWMARK, PROBE_INNER_FWMARK,
 };
+use crate::net::sock_diag::WanResetFilter;
 use crate::net::wireguard::{WgPeerConfig, WG_FWMARK};
 
 const PROBE_IFACE: &str = "hadal-probe";
+
+fn parse_ipv4_cidr_host(addr: Option<&str>) -> Option<Ipv4Addr> {
+    addr?.trim().split('/').next()?.parse::<Ipv4Addr>().ok()
+}
 
 fn state_allows_probe(state: TunnelState) -> bool {
     matches!(state, TunnelState::Disconnected | TunnelState::Protected)
@@ -229,6 +234,8 @@ impl DaemonController {
         let prev_endpoint_ip = guard.endpoint_ip;
         let prev_endpoint_port = guard.endpoint_port;
         let prev_split_aliases = guard.split_app_aliases.clone();
+        let prev_tunnel_ip = parse_ipv4_cidr_host(prev_status.address.as_deref());
+        let new_tunnel_ip = parse_ipv4_cidr_host(Some(&spec.address));
 
         guard.status.state = TunnelState::Connecting;
         guard.status.last_error = None;
@@ -346,6 +353,51 @@ impl DaemonController {
             .split_watcher
             .update_watch(guard.split_watch_config(true, false));
 
+        // Reset sockets bound to the previous tunnel IP when switching servers so flows fail fast
+        // instead of hanging on the old exit endpoint.
+        if prev_status.state == TunnelState::Protected
+            && (prev_endpoint_ip != Some(endpoint_ip) || prev_tunnel_ip != new_tunnel_ip)
+        {
+            if let Some(old_ip) = prev_tunnel_ip {
+                let closed = self.backends.sock_diag.reset_tunnel_sockets(old_ip);
+                if closed > 0 {
+                    info!("Reset {closed} stale tunnel socket(s) on server switch ({old_ip})");
+                }
+            }
+        }
+
+        // Reset pre-existing non-bypassed WAN sockets bound to the physical NIC so apps (e.g.
+        // long-lived HTTP/2 streams) immediately reconnect through the tunnel instead of hanging.
+        if guard.status.split_mode != SplitMode::OnlyVpn {
+            let is_bypass = guard.status.split_mode == SplitMode::Bypass;
+            let wan_filter = WanResetFilter {
+                tunnel_ip: new_tunnel_ip,
+                endpoint_ip: Some(endpoint_ip),
+                endpoint_port: spec.endpoint_port,
+                include_ipv6: guard.status.ipv6_block || guard.status.killswitch,
+                exclude_cgroup_paths: if is_bypass {
+                    guard.status.split_cgroup_paths.clone()
+                } else {
+                    Vec::new()
+                },
+                exclude_app_aliases: if is_bypass {
+                    guard.split_app_aliases.clone()
+                } else {
+                    Vec::new()
+                },
+                only_dest_cidrs: guard
+                    .status
+                    .game_only_cidrs
+                    .iter()
+                    .filter_map(|s| s.trim().parse::<Ipv4Net>().ok())
+                    .collect(),
+            };
+            let closed = self.backends.sock_diag.reset_stale_wan_sockets(&wan_filter);
+            if closed > 0 {
+                info!("Reset {closed} stale pre-connect WAN socket(s) on tunnel activate");
+            }
+        }
+
         info!(
             "Tunnel protected via {} ({})",
             guard.status.endpoint.as_deref().unwrap_or("-"),
@@ -362,6 +414,7 @@ impl DaemonController {
             .update_watch(SplitWatchConfig::inactive());
         guard.probe_fw = None;
         let iface = guard.iface.clone();
+        let old_tunnel_ip = parse_ipv4_cidr_host(guard.status.address.as_deref());
         self.cleanup_tunnel_only_locked(&iface).await;
         guard.clear_tunnel_metadata();
         guard.status.last_error = None;
@@ -378,6 +431,12 @@ impl DaemonController {
             let _ = self.backends.firewall.clear_firewall();
             guard.status.state = TunnelState::Disconnected;
             info!("Disconnected cleanly (firewall cleared)");
+        }
+        if let Some(old_ip) = old_tunnel_ip {
+            let closed = self.backends.sock_diag.reset_tunnel_sockets(old_ip);
+            if closed > 0 {
+                info!("Reset {closed} stale tunnel socket(s) on disconnect ({old_ip})");
+            }
         }
         self.persist_killswitch_policy(
             keep_killswitch,
@@ -397,6 +456,7 @@ impl DaemonController {
             .update_watch(SplitWatchConfig::inactive());
         guard.probe_fw = None;
         let iface = guard.iface.clone();
+        let old_tunnel_ip = parse_ipv4_cidr_host(guard.status.address.as_deref());
         self.cleanup_tunnel_only_locked(&iface).await;
         guard.clear_tunnel_metadata();
         guard.status.last_error = None;
@@ -404,6 +464,12 @@ impl DaemonController {
         guard.status.boot_locked = false;
         guard.status.state = TunnelState::Disconnected;
         let _ = self.backends.firewall.clear_firewall();
+        if let Some(old_ip) = old_tunnel_ip {
+            let closed = self.backends.sock_diag.reset_tunnel_sockets(old_ip);
+            if closed > 0 {
+                info!("Reset {closed} stale tunnel socket(s) on shutdown ({old_ip})");
+            }
+        }
     }
 
     pub async fn set_killswitch(
@@ -868,6 +934,7 @@ impl DaemonController {
                 .split_watcher
                 .update_watch(SplitWatchConfig::inactive());
             guard.probe_fw = None;
+            let old_tunnel_ip = parse_ipv4_cidr_host(guard.status.address.as_deref());
             let _ = self.backends.dns.revert_dns(None).await;
             let _ = self.backends.routing.teardown_routing().await;
             guard.clear_tunnel_metadata();
@@ -880,6 +947,12 @@ impl DaemonController {
                 .backends
                 .firewall
                 .apply_firewall(&guard.firewall_spec(false));
+            if let Some(old_ip) = old_tunnel_ip {
+                let closed = self.backends.sock_diag.reset_tunnel_sockets(old_ip);
+                if closed > 0 {
+                    info!("Reset {closed} stale tunnel socket(s) after unexpected interface drop ({old_ip})");
+                }
+            }
             return;
         }
 

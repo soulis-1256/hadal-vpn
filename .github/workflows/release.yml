@@ -65,7 +65,7 @@ jobs:
       - name: Run unit, clippy & nftables validation tests (release profile to share cache with release build)
         run: |
           cargo test --release -p hadal-core -p hadal-cli -p hadal-gui
-          cargo test --release -p hadald --lib
+          cargo test --release -p hadald --lib --test daemon_tests
           cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run kernel netns E2E tests (when runner kernel supports WireGuard + cgroup2)

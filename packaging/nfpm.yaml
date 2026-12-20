@@ -38,6 +38,8 @@ overrides:
       - gtk3
       - libsoup3
       - systemd
+    scripts:
+      postupgrade: "packaging/postinstall.sh"
 
 contents:
   - src: target/release/hadald
