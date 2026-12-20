@@ -15,6 +15,7 @@ use crate::state::AppController;
 pub struct TrayHandles {
     tray: TrayIcon,
     status_item: MenuItem<tauri::Wry>,
+    disconnect_item: MenuItem<tauri::Wry>,
 }
 
 /// Abyssal Precision tray badge colors matching `DESIGN.md` / `tokens.css`.
@@ -126,6 +127,12 @@ impl TrayUpdater for TauriTrayUpdater {
             if let Some(handles) = guard.as_ref() {
                 let summary = format_tray_label(st);
                 let _ = handles.status_item.set_text(format!("Hadal VPN · {summary}"));
+                let disconnect_label = if st.state == TunnelState::KillswitchLocked {
+                    "Unlock Killswitch"
+                } else {
+                    "Disconnect"
+                };
+                let _ = handles.disconnect_item.set_text(disconnect_label);
                 let _ = handles
                     .tray
                     .set_tooltip(Some(format!("Hadal VPN — {summary}")));
@@ -145,7 +152,14 @@ pub async fn handle_tray_menu_action(
         "toggle" => presenter.toggle_main_window(None),
         "quit" => presenter.exit_app(),
         "disconnect" => {
-            let keep_killswitch = controller.get_settings().killswitch;
+            let env = controller.fetch_envelope().await;
+            let keep_killswitch = if env.reachable
+                && env.status.state == TunnelState::KillswitchLocked
+            {
+                false
+            } else {
+                controller.get_settings().killswitch
+            };
             let _ = controller.disconnect_tunnel(keep_killswitch).await;
         }
         "quick_connect" => {
@@ -214,7 +228,11 @@ pub fn setup_tray(
         })
         .build(app)?;
 
-    Ok(TrayHandles { tray, status_item })
+    Ok(TrayHandles {
+        tray,
+        status_item,
+        disconnect_item,
+    })
 }
 
 pub fn spawn_deferred_tray_registration(

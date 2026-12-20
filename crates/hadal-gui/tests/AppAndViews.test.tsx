@@ -64,6 +64,36 @@ describe("Hadal VPN Spatial Atlas App & Views integration", () => {
     await screen.findByRole("button", { name: "Connect" });
   });
 
+  it("retries transient AuthView login code failures and exposes Unlock Killswitch when locked", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeVpnApi({
+      loggedIn: false,
+      envelope: makeEnvelope({ state: "killswitch_locked", killswitch: true }),
+    });
+    fake.mocks.createRemoteLogin
+      .mockRejectedValueOnce(new Error("HTTP request failed: network unreachable"))
+      .mockResolvedValueOnce({
+        code: "RETRY9",
+        hash: "retry-hash",
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      });
+
+    render(() => <App api={fake.api} />);
+
+    await screen.findByText(/network unreachable/i);
+    expect(fake.mocks.createRemoteLogin).toHaveBeenCalledTimes(1);
+
+    const unlockBtn = await screen.findByRole("button", { name: "Unlock Killswitch" });
+    await fireEvent.click(unlockBtn);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.mocks.disconnectTunnel).toHaveBeenCalledWith(false);
+    expect(screen.queryByRole("button", { name: "Unlock Killswitch" })).not.toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(2000);
+    await screen.findByText("RETRY9");
+    expect(fake.mocks.createRemoteLogin).toHaveBeenCalledTimes(2);
+  });
+
   it("renders offline daemon notice with Retry Connection recovery", async () => {
     const fake = createFakeVpnApi({
       loggedIn: true,
@@ -341,7 +371,7 @@ describe("Hadal VPN Spatial Atlas App & Views integration", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await screen.findByText("tester@example.com");
     await fireEvent.click(screen.getByRole("button", { name: /About & Licenses/i }));
-    await screen.findByText("Hadal VPN v0.4.1");
+    await screen.findByText("Hadal VPN v0.4.2");
     expect(screen.getByText("GPL-3.0-or-later")).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "View GNU GPL-3.0 License" }));
     expect(fake.mocks.openExternal).toHaveBeenCalledWith(

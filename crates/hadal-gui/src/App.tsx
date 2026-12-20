@@ -126,6 +126,11 @@ export function App(props: AppProps) {
           <div onPointerMove={handlePointerMove} style={{ width: "100%", height: "100%" }}>
             <AuthView
               api={client}
+              killswitchLocked={
+                store.daemon().reachable && store.daemon().status.state === "killswitch_locked"
+              }
+              unlockBusy={store.tunnelBusy()}
+              onUnlockKillswitch={() => void store.disconnect(false)}
               onMinimize={store.hideWindow}
               onAuthenticated={() => {
                 store.setLoggedIn(true);

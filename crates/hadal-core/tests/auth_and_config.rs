@@ -365,6 +365,112 @@ async fn proactive_jwt_refresh_and_concurrent_401_coalescing() {
 }
 
 #[tokio::test]
+async fn transient_refresh_failures_preserve_session_and_recover_while_401_clears() {
+    let dir = TempDir::new("refresh-transient-preserve");
+    let clock = Arc::new(FixedClock::new(1000));
+    let attempt = AtomicUsize::new(0);
+
+    let expired_at_900 = encode_jwt(r#"{"exp":900}"#);
+    let valid_at_5000 = encode_jwt(r#"{"exp":5000}"#);
+
+    let initial_session = Session {
+        token: Some(expired_at_900),
+        renew_token: Some("renew-1".into()),
+        token_expires_at: None,
+    };
+    initial_session.save_to(dir.path()).unwrap();
+
+    let wg_key = PersistedWgKey {
+        private_key: "priv-k".into(),
+        public_key: "pub-k".into(),
+        address: "10.14.0.2/32".into(),
+        key_id: Some("kid-1".into()),
+        expires_at: None,
+        expires_at_epoch: Some(9_999_999),
+        last_validated_epoch: Some(1000),
+    };
+    wg_key.save_to(dir.path()).unwrap();
+
+    let transport = Arc::new(MockTransport::new(move |req| {
+        if req.url.ends_with("/v1/auth/renew") {
+            match attempt.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(HadalError::Custom(
+                    "HTTP request failed: network unreachable".into(),
+                )),
+                1 => Ok(HttpResponse {
+                    status: 503,
+                    body: b"service unavailable".to_vec(),
+                }),
+                2 => Ok(HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(&AuthResponse {
+                        token: Some(valid_at_5000.clone()),
+                        renew_token: Some("renew-2".into()),
+                        token_expires_at: Some("5000".into()),
+                        extra: serde_json::json!({}),
+                    })
+                    .unwrap(),
+                }),
+                _ => Ok(HttpResponse {
+                    status: 401,
+                    body: br#"{"code":401,"message":"Expired JWT Token"}"#.to_vec(),
+                }),
+            }
+        } else if req.url.ends_with("/v1/account/users/me") {
+            Ok(HttpResponse {
+                status: 200,
+                body: br#"{"email":"recovered@example.com"}"#.to_vec(),
+            })
+        } else {
+            unreachable!("unexpected URL: {}", req.url)
+        }
+    }));
+
+    let client = HadalClient::from_session(initial_session)
+        .with_config_dir(dir.path().to_path_buf())
+        .with_clock(clock.clone())
+        .with_transport(transport);
+
+    // 1. Pre-DHCP/offline transport error must NOT wipe session.json or wg_key.json
+    let err1 = client.get_user_me().await.expect_err("offline must fail");
+    assert!(!matches!(err1, HadalError::SessionExpired));
+    assert!(client.get_token().await.is_some());
+    assert!(Session::load_from(dir.path()).is_some());
+    assert!(PersistedWgKey::load_from(dir.path()).is_some());
+
+    // 2. Transient 503 during token refresh must also preserve credentials
+    let err2 = client.get_user_me().await.expect_err("503 must fail");
+    assert!(matches!(err2, HadalError::Api { status: 503, .. }));
+    assert!(Session::load_from(dir.path()).is_some());
+    assert!(PersistedWgKey::load_from(dir.path()).is_some());
+
+    // 3. Once network recovers, proactive refresh succeeds seamlessly
+    let me = client
+        .get_user_me()
+        .await
+        .expect("should recover after transient failures");
+    assert_eq!(me.email.as_deref(), Some("recovered@example.com"));
+    assert_eq!(
+        Session::load_from(dir.path())
+            .unwrap()
+            .renew_token
+            .as_deref(),
+        Some("renew-2")
+    );
+
+    // 4. Genuine 401 on /v1/auth/renew still expires and clears session + WG key
+    clock.set(6000);
+    let err4 = client
+        .get_user_me()
+        .await
+        .expect_err("401 renew must expire session");
+    assert!(matches!(err4, HadalError::SessionExpired));
+    assert!(client.get_token().await.is_none());
+    assert!(Session::load_from(dir.path()).is_none());
+    assert!(PersistedWgKey::load_from(dir.path()).is_none());
+}
+
+#[tokio::test]
 async fn killswitch_locked_routes_clusters_user_location_and_renew_via_control_http() {
     let daemon = Arc::new(FakeDaemon::with_status(
         DaemonStatus {

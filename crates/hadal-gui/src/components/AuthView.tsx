@@ -6,9 +6,13 @@ import type { VpnApi } from "../api";
 import { MinimizeButton } from "./MinimizeButton";
 
 const PERMANENT_PAIR_ERR = /expired|410|unauthorized|forbidden|invalid/i;
+const PAIR_RETRY_DELAYS_MS = [2000, 3000, 5000, 8000, 12000];
 
 interface AuthViewProps {
   api: VpnApi;
+  killswitchLocked?: boolean;
+  unlockBusy?: boolean;
+  onUnlockKillswitch?: () => void;
   onAuthenticated: () => void;
   onMinimize?: () => void;
 }
@@ -20,7 +24,9 @@ export function AuthView(props: AuthViewProps) {
   const [error, setError] = createSignal<string | null>(null);
 
   let unmounted = false;
+  let flowSeq = 0;
   let pollTimer: number | undefined;
+  let retryTimer: number | undefined;
   let copiedTimer: number | undefined;
   const clearPoll = () => {
     if (pollTimer !== undefined) {
@@ -28,9 +34,16 @@ export function AuthView(props: AuthViewProps) {
       pollTimer = undefined;
     }
   };
+  const clearRetry = () => {
+    if (retryTimer !== undefined) {
+      window.clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+  };
   onCleanup(() => {
     unmounted = true;
     clearPoll();
+    clearRetry();
     if (copiedTimer !== undefined) {
       window.clearTimeout(copiedTimer);
       copiedTimer = undefined;
@@ -38,7 +51,7 @@ export function AuthView(props: AuthViewProps) {
   });
 
   onMount(() => {
-    void startPairFlow();
+    void startPairFlow(0);
   });
 
   async function copyPairCode() {
@@ -80,19 +93,21 @@ export function AuthView(props: AuthViewProps) {
     }, 1800);
   }
 
-  async function startPairFlow() {
+  async function startPairFlow(retryIndex = 0) {
+    const seq = ++flowSeq;
     clearPoll();
+    clearRetry();
     setError(null);
     setCopied(false);
     setBusy(true);
     try {
       const resp = await props.api.createRemoteLogin();
-      if (unmounted) return;
+      if (unmounted || seq !== flowSeq) return;
       setPairCode(resp.code);
       const hash = resp.hash;
       const expiresAt = resp.expiresAt;
       pollTimer = window.setInterval(async () => {
-        if (unmounted) return;
+        if (unmounted || seq !== flowSeq) return;
         if (expiresAt && Date.now() / 1000 > expiresAt) {
           clearPoll();
           setError("Pairing code expired. Request a new code.");
@@ -100,13 +115,13 @@ export function AuthView(props: AuthViewProps) {
         }
         try {
           const auth = await props.api.pollRemoteLogin(hash);
-          if (unmounted) return;
+          if (unmounted || seq !== flowSeq) return;
           if (auth.token) {
             clearPoll();
             props.onAuthenticated();
           }
         } catch (err) {
-          if (unmounted) return;
+          if (unmounted || seq !== flowSeq) return;
           const msg = String(err);
           if (PERMANENT_PAIR_ERR.test(msg)) {
             clearPoll();
@@ -115,9 +130,22 @@ export function AuthView(props: AuthViewProps) {
         }
       }, 3000);
     } catch (e) {
-      setError(String(e));
+      if (unmounted || seq !== flowSeq) return;
+      const msg = String(e);
+      setError(msg);
+      if (!PERMANENT_PAIR_ERR.test(msg) && retryIndex < PAIR_RETRY_DELAYS_MS.length) {
+        const delayMs = PAIR_RETRY_DELAYS_MS[retryIndex];
+        retryTimer = window.setTimeout(() => {
+          retryTimer = undefined;
+          if (!unmounted && seq === flowSeq) {
+            void startPairFlow(retryIndex + 1);
+          }
+        }, delayMs);
+      }
     } finally {
-      setBusy(false);
+      if (!unmounted && seq === flowSeq) {
+        setBusy(false);
+      }
     }
   }
 
@@ -152,7 +180,7 @@ export function AuthView(props: AuthViewProps) {
                 class="pair-refresh"
                 aria-label="New code"
                 disabled={busy()}
-                onClick={() => void startPairFlow()}
+                onClick={() => void startPairFlow(0)}
               >
                 <RefreshCw size={11} strokeWidth={2.2} />
                 <span>{busy() ? "Wait…" : "New"}</span>
@@ -186,6 +214,24 @@ export function AuthView(props: AuthViewProps) {
             </button>
           </div>
         </div>
+
+        <Show when={props.killswitchLocked && Boolean(props.onUnlockKillswitch)}>
+          <div class="auth-lock-bar" role="status">
+            <div class="auth-lock-copy">
+              <strong>Killswitch locked</strong>
+              <span>Web sign-in is blocked on this device until unlocked.</span>
+            </div>
+            <button
+              type="button"
+              class="btn-danger-soft auth-lock-btn"
+              data-spot=""
+              disabled={props.unlockBusy}
+              onClick={() => props.onUnlockKillswitch?.()}
+            >
+              {props.unlockBusy ? "Unlocking…" : "Unlock Killswitch"}
+            </button>
+          </div>
+        </Show>
       </div>
 
       <div class="auth-footer">

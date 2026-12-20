@@ -783,6 +783,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  max-width: 100%;
   padding: 10px 12px;
   border-radius: 12px;
   background: rgba(255, 92, 122, 0.16);
@@ -804,6 +805,8 @@
   flex: 1;
   min-width: 0;
   line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .icon-btn {

@@ -522,10 +522,11 @@ impl HadalClient {
         }
         match self.refresh_tokens().await {
             Ok(_) => Ok(true),
-            Err(_) => {
+            Err(HadalError::SessionExpired) => {
                 self.clear_session().await;
                 Err(HadalError::SessionExpired)
             }
+            Err(err) => Err(err),
         }
     }
 

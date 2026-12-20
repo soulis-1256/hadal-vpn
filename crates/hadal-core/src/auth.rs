@@ -219,15 +219,18 @@ impl HadalClient {
         let url = format!("{}{}", self.base_url(), AUTH_RENEW_PATH);
         let resp = self
             .execute_http(reqwest::Method::POST, url, headers, None, None)
-            .await
-            .map_err(|_| HadalError::SessionExpired)?;
+            .await?;
 
-        if !(200..300).contains(&resp.status) {
+        if resp.status == 401 {
             return Err(HadalError::SessionExpired);
         }
+        Self::ensure_success(
+            resp.status,
+            &resp.body,
+            &format!("Token refresh failed with HTTP {}", resp.status),
+        )?;
 
-        let auth: AuthResponse =
-            serde_json::from_slice(&resp.body).map_err(|_| HadalError::SessionExpired)?;
+        let auth: AuthResponse = serde_json::from_slice(&resp.body)?;
         if auth.token.as_deref().unwrap_or("").is_empty() {
             return Err(HadalError::SessionExpired);
         }

@@ -497,6 +497,13 @@ export function createAppStore(api: VpnApi) {
           if (env.status.state !== prevState) {
             prevState = env.status.state;
             void refreshLocation();
+            if (
+              loggedIn() &&
+              (env.status.state === "protected" || env.status.state === "disconnected") &&
+              (clusters().length === 0 || !userMe())
+            ) {
+              void bootstrapAuthedData();
+            }
           }
           const r = topRoute().id;
           if (r === "settings" || r === "settings/split") {

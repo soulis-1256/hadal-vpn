@@ -751,7 +751,18 @@ async fn settings_sync_split_tunnel_gaming_polling_and_tray_actions() {
     // 5. Tray menu actions
     let presenter = Arc::new(FakePresenter::default());
     handle_tray_menu_action("toggle", &h.ctrl, presenter.as_ref()).await;
+    // Disconnect from Protected respects killswitch=true -> KillswitchLocked
     handle_tray_menu_action("disconnect", &h.ctrl, presenter.as_ref()).await;
+    assert_eq!(
+        h.daemon.status.lock().unwrap().state,
+        TunnelState::KillswitchLocked
+    );
+    // Activating Disconnect/Unlock while KillswitchLocked unlocks cleanly -> Disconnected
+    handle_tray_menu_action("disconnect", &h.ctrl, presenter.as_ref()).await;
+    assert_eq!(
+        h.daemon.status.lock().unwrap().state,
+        TunnelState::Disconnected
+    );
     handle_tray_menu_action("quick_connect", &h.ctrl, presenter.as_ref()).await;
     handle_tray_menu_action("gaming_connect", &h.ctrl, presenter.as_ref()).await;
     handle_tray_menu_action("quit", &h.ctrl, presenter.as_ref()).await;

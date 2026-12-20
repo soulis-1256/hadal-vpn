@@ -41,6 +41,8 @@ impl ReqwestHttpTransport {
         let http = reqwest::Client::builder()
             .user_agent(concat!("hadal-vpn/", env!("CARGO_PKG_VERSION")))
             .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_default();
         Self { http, daemon }
