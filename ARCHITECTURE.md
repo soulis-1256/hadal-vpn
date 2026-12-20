@@ -48,7 +48,8 @@ crates/
 │  5. Control Proxy (`CONTROL_FWMARK = 0xca6d`) for WAN probes     │
 │     and API reconnects under `KillswitchLocked`                   │
 │  6. Process Watcher (`NETLINK_CONNECTOR` `PROC_EVENT_EXEC`/`FORK`)│
-│     for sub-millisecond split-tunnel cgroup placement             │
+│     & `NETLINK_SOCK_DIAG` (`SOCK_DESTROY`) for `<1ms` split       │
+│     placement and instant stale-socket reset on tunnel transitions│
 └───────────────────────────────────────────────────────────────────┘
 ```
 
