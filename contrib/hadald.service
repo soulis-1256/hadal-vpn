@@ -1,13 +1,16 @@
 [Unit]
 Description=Hadal VPN Privileged Network Daemon (Kernel WireGuard + nftables + Split Tunneling)
-After=network-online.target systemd-resolved.service
-Wants=network-online.target
+Wants=network-pre.target
+Before=network-pre.target network.target
+After=systemd-resolved.service
 
 [Service]
-Type=simple
-ExecStart=/usr/local/bin/hadald --socket /run/hadald/hadald.sock --state-dir /run/hadald --iface hadal-wg --dns-mode auto --group network
+Type=notify
+ExecStart=/usr/local/bin/hadald --socket /run/hadald/hadald.sock --state-dir /run/hadald --persistent-state-dir /var/lib/hadald --iface hadal-wg --dns-mode auto --group network
 RuntimeDirectory=hadald
 RuntimeDirectoryMode=0755
+StateDirectory=hadald
+StateDirectoryMode=0700
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

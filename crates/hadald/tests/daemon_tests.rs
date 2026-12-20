@@ -1045,6 +1045,7 @@ async fn ipc_stream_and_unix_daemon_lifecycle_roundtrip() {
     let cfg = DaemonConfig {
         socket_path: sock_path.clone(),
         state_dir,
+        persistent_state_dir: None,
         iface: "hadal-wg".into(),
         dns_mode: DnsMode::ResolvConf,
         resolv_conf_path: tmp.path().join("resolv.conf"),
@@ -1081,6 +1082,130 @@ async fn ipc_stream_and_unix_daemon_lifecycle_roundtrip() {
     daemon_task.await.unwrap().unwrap();
     assert!(!sock_path.exists(), "shutdown should remove Unix socket");
     assert_eq!(h2.fw.cleared.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn boot_killswitch_persists_across_shutdown_and_clears_when_disabled() {
+    let tmp = TempDir::new("boot-ks");
+    let sock_path = tmp.path().join("hadald.sock");
+    let state_dir = tmp.path().join("run");
+    let persistent_dir = tmp.path().join("persist");
+
+    // 1. Fresh install (no persisted file yet) -> starts Disconnected with no firewall lock
+    let h1 = Harness::new();
+    let cfg1 = DaemonConfig {
+        socket_path: sock_path.clone(),
+        state_dir: state_dir.clone(),
+        persistent_state_dir: Some(persistent_dir.clone()),
+        iface: "hadal-wg".into(),
+        dns_mode: DnsMode::ResolvConf,
+        resolv_conf_path: tmp.path().join("resolv.conf"),
+        socket_group: "root".into(),
+    };
+    let task1 = tokio::spawn(run_daemon_with_backends(cfg1, h1.backends()));
+    for _ in 0..40 {
+        if sock_path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let client = UnixDaemonClient::new(sock_path.clone());
+    let st1 = client.status().await.unwrap();
+    assert_eq!(st1.state, TunnelState::Disconnected);
+    assert!(!st1.boot_locked);
+    assert!(h1.fw.applied.lock().unwrap().is_empty());
+
+    // Connect with killswitch=true, bypass_lan=false -> persisted on disk
+    let mut spec = sample_spec(true);
+    spec.bypass_lan = false;
+    let conn = client.send(&DaemonRequest::Connect(spec)).await.unwrap();
+    assert!(matches!(
+        conn,
+        DaemonResponse::Status(s) if s.state == TunnelState::Protected && !s.boot_locked
+    ));
+
+    // Daemon shutdown tears down active tunnel/firewall WITHOUT erasing persisted policy
+    assert!(matches!(
+        client.send(&DaemonRequest::Shutdown).await.unwrap(),
+        DaemonResponse::Ok
+    ));
+    task1.await.unwrap().unwrap();
+    assert_eq!(h1.fw.cleared.load(Ordering::SeqCst), 1);
+
+    // 2. Simulated reboot -> new daemon boots directly into KillswitchLocked (boot_locked=true)
+    let h2 = Harness::new();
+    let cfg2 = DaemonConfig {
+        socket_path: sock_path.clone(),
+        state_dir: state_dir.clone(),
+        persistent_state_dir: Some(persistent_dir.clone()),
+        iface: "hadal-wg".into(),
+        dns_mode: DnsMode::ResolvConf,
+        resolv_conf_path: tmp.path().join("resolv.conf"),
+        socket_group: "root".into(),
+    };
+    let task2 = tokio::spawn(run_daemon_with_backends(cfg2, h2.backends()));
+    for _ in 0..40 {
+        if sock_path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let st2 = client.status().await.unwrap();
+    assert_eq!(st2.state, TunnelState::KillswitchLocked);
+    assert!(st2.killswitch);
+    assert!(!st2.bypass_lan);
+    assert!(st2.boot_locked);
+    let boot_fw = h2.fw.applied.lock().unwrap().first().cloned().unwrap();
+    assert!(!boot_fw.tunnel_active);
+    assert!(boot_fw.killswitch);
+    assert!(!boot_fw.bypass_lan);
+
+    // Explicit SetKillswitch(false) disarms lock, clears boot_locked, and updates disk policy
+    let disarmed = client
+        .send(&DaemonRequest::SetKillswitch {
+            enabled: false,
+            ipv6_block: true,
+            bypass_lan: true,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        disarmed,
+        DaemonResponse::Status(s) if s.state == TunnelState::Disconnected && !s.boot_locked
+    ));
+    assert!(matches!(
+        client.send(&DaemonRequest::Shutdown).await.unwrap(),
+        DaemonResponse::Ok
+    ));
+    task2.await.unwrap().unwrap();
+
+    // 3. Next reboot with persisted killswitch=false -> starts Disconnected with no lock
+    let h3 = Harness::new();
+    let cfg3 = DaemonConfig {
+        socket_path: sock_path.clone(),
+        state_dir,
+        persistent_state_dir: Some(persistent_dir),
+        iface: "hadal-wg".into(),
+        dns_mode: DnsMode::ResolvConf,
+        resolv_conf_path: tmp.path().join("resolv.conf"),
+        socket_group: "root".into(),
+    };
+    let task3 = tokio::spawn(run_daemon_with_backends(cfg3, h3.backends()));
+    for _ in 0..40 {
+        if sock_path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let st3 = client.status().await.unwrap();
+    assert_eq!(st3.state, TunnelState::Disconnected);
+    assert!(!st3.boot_locked);
+    assert!(h3.fw.applied.lock().unwrap().is_empty());
+    assert!(matches!(
+        client.send(&DaemonRequest::Shutdown).await.unwrap(),
+        DaemonResponse::Ok
+    ));
+    task3.await.unwrap().unwrap();
 }
 
 #[test]

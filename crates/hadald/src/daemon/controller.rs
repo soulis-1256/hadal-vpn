@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -13,6 +14,9 @@ use hadal_core::{
 };
 use ipnet::Ipv4Net;
 
+use super::persistence::{
+    load_persisted_killswitch, save_persisted_killswitch, PersistedKillswitch,
+};
 use super::DaemonBackends;
 use crate::net::firewall::{FirewallSpec, ProbeFirewallSpec};
 use crate::net::proc_watcher::SplitWatchConfig;
@@ -123,10 +127,19 @@ pub struct DaemonController {
     probe_lock: Arc<Mutex<()>>,
     probe_cancelled: Arc<AtomicBool>,
     backends: DaemonBackends,
+    persistent_state_dir: Option<PathBuf>,
 }
 
 impl DaemonController {
     pub fn new(iface: String, backends: DaemonBackends) -> Self {
+        Self::with_persistent_state_dir(iface, backends, None)
+    }
+
+    pub fn with_persistent_state_dir(
+        iface: String,
+        backends: DaemonBackends,
+        persistent_state_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(DaemonInner {
                 iface: iface.clone(),
@@ -143,6 +156,52 @@ impl DaemonController {
             probe_lock: Arc::new(Mutex::new(())),
             probe_cancelled: Arc::new(AtomicBool::new(false)),
             backends,
+            persistent_state_dir,
+        }
+    }
+
+    /// Arm the fail-closed nftables killswitch on daemon boot when persisted policy has `enabled=true`.
+    pub async fn arm_boot_killswitch_if_persisted(&self) -> Result<bool> {
+        let Some(dir) = self.persistent_state_dir.as_deref() else {
+            return Ok(false);
+        };
+        let Some(persisted) = load_persisted_killswitch(dir) else {
+            return Ok(false);
+        };
+        if !persisted.enabled {
+            return Ok(false);
+        }
+
+        let mut guard = self.state.lock().await;
+        guard.status.killswitch = true;
+        guard.status.ipv6_block = persisted.ipv6_block;
+        guard.status.bypass_lan = persisted.bypass_lan;
+        guard.status.state = TunnelState::KillswitchLocked;
+        guard.status.boot_locked = true;
+        self.backends
+            .firewall
+            .apply_firewall(&guard.firewall_spec(false))?;
+        info!(
+            "Armed persisted boot-time killswitch (ipv6_block={}, bypass_lan={})",
+            persisted.ipv6_block, persisted.bypass_lan
+        );
+        Ok(true)
+    }
+
+    fn persist_killswitch_policy(&self, enabled: bool, ipv6_block: bool, bypass_lan: bool) {
+        let Some(dir) = self.persistent_state_dir.as_deref() else {
+            return;
+        };
+        let policy = PersistedKillswitch {
+            enabled,
+            ipv6_block,
+            bypass_lan,
+        };
+        if let Err(err) = save_persisted_killswitch(dir, policy) {
+            warn!(
+                "Failed to persist killswitch state to {}: {err}",
+                dir.display()
+            );
         }
     }
 
@@ -242,16 +301,23 @@ impl DaemonController {
             guard.status.last_error = Some(err.to_string());
             if guard.status.killswitch {
                 guard.status.state = TunnelState::KillswitchLocked;
+                guard.status.boot_locked = false;
                 let _ = self
                     .backends
                     .firewall
                     .apply_firewall(&guard.firewall_spec(false));
+                self.persist_killswitch_policy(
+                    true,
+                    guard.status.ipv6_block,
+                    guard.status.bypass_lan,
+                );
             } else {
                 guard.status.split_mode = prev_status.split_mode;
                 guard.status.split_cgroup_paths = prev_status.split_cgroup_paths;
                 guard.split_app_aliases = prev_split_aliases;
                 guard.status.bypass_lan = prev_status.bypass_lan;
                 guard.status.ipv6_block = prev_status.ipv6_block;
+                guard.status.boot_locked = false;
                 guard.status.state = TunnelState::Disconnected;
                 let _ = self.backends.firewall.clear_firewall();
             }
@@ -262,6 +328,7 @@ impl DaemonController {
         }
 
         guard.status.state = TunnelState::Protected;
+        guard.status.boot_locked = false;
         guard.status.cluster_id = spec.cluster_id;
         guard.status.domain = Some(spec.domain);
         guard.status.endpoint = Some(format!("{endpoint_ip}:{}", spec.endpoint_port));
@@ -269,6 +336,11 @@ impl DaemonController {
         guard.status.country = spec.country;
         guard.status.address = Some(spec.address);
         guard.status.dns = spec.dns;
+        self.persist_killswitch_policy(
+            guard.status.killswitch,
+            guard.status.ipv6_block,
+            guard.status.bypass_lan,
+        );
         self.refresh_telemetry_locked(&mut guard).await;
         self.backends
             .split_watcher
@@ -294,6 +366,7 @@ impl DaemonController {
         guard.clear_tunnel_metadata();
         guard.status.last_error = None;
         guard.status.killswitch = keep_killswitch;
+        guard.status.boot_locked = false;
 
         if keep_killswitch {
             self.backends
@@ -306,7 +379,31 @@ impl DaemonController {
             guard.status.state = TunnelState::Disconnected;
             info!("Disconnected cleanly (firewall cleared)");
         }
+        self.persist_killswitch_policy(
+            keep_killswitch,
+            guard.status.ipv6_block,
+            guard.status.bypass_lan,
+        );
         Ok(guard.status.clone())
+    }
+
+    /// Tear down active tunnel and live nftables rules on daemon shutdown while preserving
+    /// persisted boot-time killswitch policy on disk for the next boot.
+    pub async fn shutdown(&self) {
+        self.probe_cancelled.store(true, Ordering::SeqCst);
+        let mut guard = self.state.lock().await;
+        self.backends
+            .split_watcher
+            .update_watch(SplitWatchConfig::inactive());
+        guard.probe_fw = None;
+        let iface = guard.iface.clone();
+        self.cleanup_tunnel_only_locked(&iface).await;
+        guard.clear_tunnel_metadata();
+        guard.status.last_error = None;
+        guard.status.killswitch = false;
+        guard.status.boot_locked = false;
+        guard.status.state = TunnelState::Disconnected;
+        let _ = self.backends.firewall.clear_firewall();
     }
 
     pub async fn set_killswitch(
@@ -325,6 +422,7 @@ impl DaemonController {
         guard.status.killswitch = enabled;
         guard.status.ipv6_block = ipv6_block;
         guard.status.bypass_lan = bypass_lan;
+        guard.status.boot_locked = false;
 
         let tunnel_active = guard.status.state == TunnelState::Protected;
         if !tunnel_active {
@@ -337,6 +435,7 @@ impl DaemonController {
         self.backends
             .firewall
             .apply_firewall(&guard.firewall_spec(tunnel_active))?;
+        self.persist_killswitch_policy(enabled, ipv6_block, bypass_lan);
         Ok(guard.status.clone())
     }
 

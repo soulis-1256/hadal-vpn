@@ -118,7 +118,7 @@ pub fn run_with_context(context: tauri::Context) {
 
             let auto_ctrl = controller.clone();
             tauri::async_runtime::spawn(async move {
-                const RETRY_DELAYS_SECS: &[u64] = &[0, 2, 4, 8, 12, 20];
+                const RETRY_DELAYS_SECS: &[u64] = &[0, 1, 2, 2, 2, 3, 4, 5, 8, 12, 20];
                 for (attempt, &delay) in RETRY_DELAYS_SECS.iter().enumerate() {
                     if delay > 0 {
                         tokio::time::sleep(Duration::from_secs(delay)).await;

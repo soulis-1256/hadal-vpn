@@ -211,6 +211,7 @@ impl DaemonBridge for FakeDaemon {
                     guard.killswitch = spec.killswitch;
                     guard.ipv6_block = spec.ipv6_block;
                     guard.bypass_lan = spec.bypass_lan;
+                    guard.boot_locked = false;
                     guard.split_mode = spec.split_mode;
                     guard.split_cgroup_paths = spec.split_cgroup_paths;
                     guard.game_only_cidrs = spec.game_only_cidrs;
@@ -218,6 +219,7 @@ impl DaemonBridge for FakeDaemon {
                 }
                 DaemonRequest::Disconnect { keep_killswitch } => {
                     guard.killswitch = keep_killswitch;
+                    guard.boot_locked = false;
                     guard.state = if keep_killswitch {
                         TunnelState::KillswitchLocked
                     } else {
@@ -235,6 +237,7 @@ impl DaemonBridge for FakeDaemon {
                     guard.killswitch = enabled;
                     guard.ipv6_block = ipv6_block;
                     guard.bypass_lan = bypass_lan;
+                    guard.boot_locked = false;
                     if guard.state != TunnelState::Protected {
                         guard.state = if enabled {
                             TunnelState::KillswitchLocked
@@ -954,12 +957,32 @@ async fn startup_auto_connect_respects_mode_auth_daemon_reachability_and_existin
     h.daemon.unreachable.store(true, Ordering::SeqCst);
     assert!(h.ctrl.run_startup_auto_connect().await.is_err());
 
-    // 4. Already Protected or KillswitchLocked -> skips without disrupting tunnel
+    // 4. Already Protected or manually KillswitchLocked (boot_locked=false) -> skips without disrupting
     h.daemon.unreachable.store(false, Ordering::SeqCst);
-    h.daemon.status.lock().unwrap().state = TunnelState::KillswitchLocked;
+    {
+        let mut st = h.daemon.status.lock().unwrap();
+        st.state = TunnelState::KillswitchLocked;
+        st.boot_locked = false;
+    }
     assert!(!h.ctrl.run_startup_auto_connect().await.unwrap());
     h.daemon.status.lock().unwrap().state = TunnelState::Protected;
     assert!(!h.ctrl.run_startup_auto_connect().await.unwrap());
+
+    // 4b. Boot-time KillswitchLocked (boot_locked=true) -> auto-connects seamlessly and clears boot_locked
+    {
+        let mut st = h.daemon.status.lock().unwrap();
+        st.state = TunnelState::KillswitchLocked;
+        st.killswitch = true;
+        st.boot_locked = true;
+    }
+    h.settings_split.settings.lock().unwrap().last_cluster_id = Some("de-fra".into());
+    assert!(h.ctrl.run_startup_auto_connect().await.unwrap());
+    {
+        let st = h.daemon.status.lock().unwrap();
+        assert_eq!(st.state, TunnelState::Protected);
+        assert!(!st.boot_locked);
+        assert_eq!(st.cluster_id.as_deref(), Some("de-fra"));
+    }
 
     // 5. Disconnected + LastServer -> connects to saved last_cluster_id
     h.daemon.status.lock().unwrap().state = TunnelState::Disconnected;

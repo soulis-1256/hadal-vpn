@@ -280,6 +280,8 @@ pub fn render_nftables_script_with_cgroups(spec: &FirewallSpec, valid_cgroups: &
                     ));
                 }
             }
+            // Allow DHCPv4 client traffic so boot-time killswitch and lease renewals work even with bypass_lan=false
+            out.push_str("    meta nfproto ipv4 udp sport 68 udp dport 67 accept\n");
         }
 
         // Allow tunneled traffic through WireGuard interface
@@ -419,6 +421,7 @@ mod tests {
         )));
         let mut locked_spec = spec.clone();
         locked_spec.tunnel_active = false;
+        locked_spec.bypass_lan = false;
         locked_spec.wg_mtu = None;
         locked_spec.endpoint_ip = None;
         let locked_script = render_nftables_script_with_cgroups(&locked_spec, &[]);
@@ -426,6 +429,7 @@ mod tests {
         assert!(locked_script.contains(&format!(
             "meta mark 0x{CONTROL_FWMARK:x} meta nfproto ipv4 tcp dport 443 accept"
         )));
+        assert!(locked_script.contains("meta nfproto ipv4 udp sport 68 udp dport 67 accept"));
         validate_in_user_netns(&locked_script);
     }
 

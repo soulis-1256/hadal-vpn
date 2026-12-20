@@ -139,6 +139,8 @@ pub struct DaemonStatus {
     pub killswitch: bool,
     pub ipv6_block: bool,
     pub bypass_lan: bool,
+    #[serde(default)]
+    pub boot_locked: bool,
     pub split_mode: SplitMode,
     pub split_cgroup_paths: Vec<String>,
     pub game_only_cidrs: Vec<String>,
@@ -164,6 +166,7 @@ impl Default for DaemonStatus {
             killswitch: false,
             ipv6_block: true,
             bypass_lan: true,
+            boot_locked: false,
             split_mode: SplitMode::Off,
             split_cgroup_paths: Vec::new(),
             game_only_cidrs: Vec::new(),

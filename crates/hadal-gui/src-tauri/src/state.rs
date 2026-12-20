@@ -521,8 +521,11 @@ impl AppController {
     /// Execute startup auto-connect according to `AppSettings::auto_connect`.
     ///
     /// Returns `Ok(true)` if a connection was established, `Ok(false)` if auto-connect was skipped
-    /// (disabled, logged out, or tunnel already active/locked), and `Err` for transient startup
-    /// failures (daemon not ready yet or network still coming online) so callers can retry.
+    /// (disabled, logged out, tunnel already active, or manually killswitch-locked), and `Err` for
+    /// transient startup failures (daemon not ready yet or network still coming online) so callers
+    /// can retry. When `hadald` booted directly into `KillswitchLocked` (`boot_locked == true`),
+    /// startup auto-connect proceeds so boot-time killswitch protection connects seamlessly once
+    /// network comes online.
     pub async fn run_startup_auto_connect(&self) -> Result<bool, String> {
         let settings = self.services.settings_split.load_settings();
         if settings.auto_connect == AutoConnectMode::Off {
@@ -538,7 +541,9 @@ impl AppController {
                 .error
                 .unwrap_or_else(|| "hadald daemon unreachable".to_string()));
         }
-        if env.status.state != TunnelState::Disconnected {
+        let can_auto_connect = env.status.state == TunnelState::Disconnected
+            || (env.status.state == TunnelState::KillswitchLocked && env.status.boot_locked);
+        if !can_auto_connect {
             return Ok(false);
         }
 

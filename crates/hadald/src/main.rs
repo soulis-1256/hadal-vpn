@@ -16,6 +16,10 @@ struct Args {
     #[arg(long, env = "HADALD_STATE_DIR", default_value = "/run/hadald")]
     state_dir: PathBuf,
 
+    /// Optional persistent directory (e.g. /var/lib/hadald) for boot-time killswitch state
+    #[arg(long, env = "HADALD_PERSISTENT_STATE_DIR")]
+    persistent_state_dir: Option<PathBuf>,
+
     /// Kernel WireGuard interface name
     #[arg(long, env = "HADALD_IFACE", default_value = DEFAULT_WG_IFACE)]
     iface: String,
@@ -46,6 +50,7 @@ async fn main() -> hadal_core::Result<()> {
     run_daemon(DaemonConfig {
         socket_path: args.socket,
         state_dir: args.state_dir,
+        persistent_state_dir: args.persistent_state_dir,
         iface: args.iface,
         dns_mode: args.dns_mode,
         resolv_conf_path: args.resolv_conf,

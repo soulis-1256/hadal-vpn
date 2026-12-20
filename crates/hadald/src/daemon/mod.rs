@@ -1,5 +1,6 @@
 pub mod controller;
 pub mod ipc;
+pub mod persistence;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -21,10 +22,15 @@ use crate::net::wireguard::{netlink_handle, KernelWireGuard, WireGuardBackend};
 
 pub use controller::DaemonController;
 pub use ipc::{configure_socket_permissions, handle_ipc_stream};
+pub use persistence::{
+    killswitch_state_path, load_persisted_killswitch, notify_systemd, save_persisted_killswitch,
+    PersistedKillswitch,
+};
 
 pub struct DaemonConfig {
     pub socket_path: PathBuf,
     pub state_dir: PathBuf,
+    pub persistent_state_dir: Option<PathBuf>,
     pub iface: String,
     pub dns_mode: DnsMode,
     pub resolv_conf_path: PathBuf,
@@ -79,18 +85,29 @@ pub async fn run_daemon_with_backends(cfg: DaemonConfig, backends: DaemonBackend
         let _ = std::fs::remove_file(&cfg.socket_path);
     }
 
+    let controller = Arc::new(DaemonController::with_persistent_state_dir(
+        cfg.iface.clone(),
+        backends,
+        cfg.persistent_state_dir.clone(),
+    ));
+
+    // Arm persisted boot-time killswitch BEFORE binding IPC or notifying systemd READY=1
+    // so `Before=network-pre.target` guarantees zero pre-connect boot leak window.
+    let boot_locked = controller.arm_boot_killswitch_if_persisted().await?;
+
     let listener = UnixListener::bind(&cfg.socket_path)?;
     configure_socket_permissions(&cfg.socket_path, &cfg.socket_group);
 
-    let controller = Arc::new(DaemonController::new(cfg.iface.clone(), backends));
-
     info!(
-        "hadald listening on {} (iface {}, dns {:?}, default split {:?})",
+        "hadald listening on {} (iface {}, dns {:?}, default split {:?}, boot_killswitch={})",
         cfg.socket_path.display(),
         cfg.iface,
         cfg.dns_mode,
-        SplitMode::Off
+        SplitMode::Off,
+        boot_locked
     );
+
+    notify_systemd("READY=1");
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
@@ -133,8 +150,9 @@ pub async fn run_daemon_with_backends(cfg: DaemonConfig, backends: DaemonBackend
             }
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
+                    notify_systemd("STOPPING=1");
                     info!("Shutting down hadald and clearing tunnel/firewall...");
-                    let _ = controller.disconnect(false).await;
+                    controller.shutdown().await;
                     let _ = std::fs::remove_file(&cfg.socket_path);
                     break;
                 }

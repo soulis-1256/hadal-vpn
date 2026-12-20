@@ -60,6 +60,7 @@ export interface DaemonStatus {
   killswitch: boolean;
   ipv6_block: boolean;
   bypass_lan: boolean;
+  boot_locked?: boolean;
   split_mode: SplitMode;
   split_cgroup_paths: string[];
   game_only_cidrs: string[];
