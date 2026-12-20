@@ -13,6 +13,10 @@ scripts:
   postinstall: "packaging/postinstall.sh"
   preremove: "packaging/preremove.sh"
 
+archlinux:
+  scripts:
+    postupgrade: "packaging/postinstall.sh"
+
 overrides:
   deb:
     depends:
@@ -38,8 +42,6 @@ overrides:
       - gtk3
       - libsoup3
       - systemd
-    scripts:
-      postupgrade: "packaging/postinstall.sh"
 
 contents:
   - src: target/release/hadald
