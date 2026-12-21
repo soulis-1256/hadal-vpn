@@ -576,11 +576,14 @@ mod tests {
                 c.wait_with_output()
             });
         if let Ok(res) = out {
-            assert!(
-                res.status.success(),
-                "nft -c failed: {}",
-                String::from_utf8_lossy(&res.stderr)
-            );
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            if !res.status.success()
+                && stderr.contains("unshare:")
+                && stderr.contains("Operation not permitted")
+            {
+                return;
+            }
+            assert!(res.status.success(), "nft -c failed: {stderr}");
         }
     }
 }

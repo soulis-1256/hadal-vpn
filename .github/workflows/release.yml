@@ -57,6 +57,7 @@ jobs:
 
       - name: Run unit, clippy & nftables validation tests (release profile to share cache with release build)
         run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
           cargo test --release -p hadal-core -p hadal-cli -p hadal-gui
           cargo test --release -p hadald --lib --test daemon_tests
           cargo clippy --workspace --all-targets -- -D warnings
