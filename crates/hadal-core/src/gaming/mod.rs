@@ -16,22 +16,25 @@ pub use probe::{
     measure_icmp_stats, measure_icmp_stats_on_iface, measure_icmp_stats_on_iface_with_mark,
     measure_icmp_stats_with_mark, parse_ping_output, pick_fastest_ipv4_with_mark,
     pick_fastest_ipv4_with_prober, probe_gaming_candidates, probe_gaming_candidates_with,
-    resolve_game_cidrs, resolve_game_cidrs_with_prober, SystemNetworkProber,
+    probe_gaming_candidates_with_coords, resolve_game_cidrs, resolve_game_cidrs_with_prober,
+    SystemNetworkProber,
 };
 pub use selection::{
     finalize_gaming_candidates, infer_user_coords, pick_diverse_verify_targets,
     pick_pass2_finalists, select_candidate_clusters, sort_gaming_candidates,
 };
 pub use tournament::{
-    apply_verified_results, build_verify_targets, prepare_connect_target,
-    prepare_connect_target_with, scan_gaming_with_daemon, scan_gaming_with_deps,
+    apply_verified_results, build_verify_targets, detect_and_scan_gaming_with_daemon,
+    detect_and_scan_gaming_with_deps, prepare_connect_target, prepare_connect_target_with,
+    scan_gaming_with_daemon, scan_gaming_with_deps, scan_gaming_with_deps_and_coords,
     verify_top_candidates_with,
 };
 pub use traits::{DohTransport, NetworkProber};
 pub use types::{
     build_endpoint_candidate, builtin_games, cidrs_from_ipv4s, estimate_fiber_rtt_ms,
-    find_game_region, haversine_km, is_special_cluster, is_virtual_cluster, recommended_wg_mtu,
-    resolve_gaming_target, strip_host_port, EndpointCandidate, GameProfile, GameRegion,
+    find_game_profile, find_game_region, find_nearest_game_region, haversine_km,
+    is_special_cluster, is_virtual_cluster, recommended_wg_mtu, resolve_gaming_target,
+    strip_host_port, DetectedGameServer, EndpointCandidate, GameProfile, GameRegion,
     GamingScanReport, PingStats,
 };
 
@@ -437,5 +440,40 @@ rtt min/avg/max/mdev = 38.895/39.552/40.119/0.400 ms
             secured: false,
         };
         assert_eq!(infer_user_coords(&us_suburb, &clusters), None);
+    }
+
+    #[test]
+    fn matches_proton_game_processes_and_nearest_region_by_geo() {
+        use crate::split_tunnel::{find_game_process_pids, ProcessSnapshot};
+
+        let procs = vec![
+            ProcessSnapshot {
+                pid: 1001,
+                ppid: Some(900),
+                name: "FortniteClient-".into(), // 15-char truncated Linux comm
+                exe: Some(std::path::PathBuf::from("/usr/bin/wine64-preloader")),
+                cmd: vec![
+                    r"C:\Program Files\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe".into(),
+                ],
+                is_thread: false,
+            },
+            ProcessSnapshot {
+                pid: 1002,
+                ppid: Some(1001),
+                name: "EasyAntiCheat".into(),
+                exe: None,
+                cmd: vec!["EasyAntiCheat_EOS.exe".into()],
+                is_thread: false,
+            },
+        ];
+        let profile = find_game_profile("fortnite").unwrap();
+        let pids = find_game_process_pids(&procs, &profile.process_aliases, 1);
+        assert_eq!(pids, vec![1001, 1002]);
+
+        let fra_gcp = find_nearest_game_region("fortnite", 50.11, 8.68, Some("Google LLC")).unwrap();
+        assert_eq!(fra_gcp.id, "eu-de-gcp");
+
+        let fra_aws = find_nearest_game_region("fortnite", 50.11, 8.68, Some("Amazon.com, Inc.")).unwrap();
+        assert_eq!(fra_aws.id, "eu-de");
     }
 }

@@ -220,6 +220,98 @@ pub fn process_matches(aliases: &[String], proc_info: &ProcessSnapshot) -> bool 
     })
 }
 
+fn cross_platform_basename_lower(raw: &str) -> String {
+    raw.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase()
+}
+
+fn alias_matches_token(alias: &str, token: &str) -> bool {
+    if alias.is_empty() || token.is_empty() {
+        return false;
+    }
+    let a = alias.to_lowercase();
+    let a_stem = a.strip_suffix(".exe").unwrap_or(&a);
+    let t = token.to_lowercase();
+    let t_stem = t.strip_suffix(".exe").unwrap_or(&t);
+    t == a
+        || t_stem == a_stem
+        // Linux kernel truncates `/proc/<pid>/comm` to 15 bytes (`TASK_COMM_LEN - 1`).
+        || (t.len() == 15 && (a.starts_with(&t) || a_stem.starts_with(&t)))
+}
+
+/// Match a running game process across native Linux binaries, Steam/Proton/Wine Windows `.exe`
+/// cmdlines (with backslash paths), Flatpak args, and 15-char Linux `/proc/<pid>/comm` names.
+pub fn game_process_matches(aliases: &[String], proc_info: &ProcessSnapshot) -> bool {
+    if process_matches(aliases, proc_info) {
+        return true;
+    }
+
+    let name = proc_info.name.to_lowercase();
+    let exe_base = proc_info
+        .exe
+        .as_deref()
+        .map(path_file_name_lower)
+        .unwrap_or_default();
+
+    for alias in aliases {
+        if alias_matches_token(alias, &name) || alias_matches_token(alias, &exe_base) {
+            return true;
+        }
+        for tok in &proc_info.cmd {
+            let base = cross_platform_basename_lower(tok);
+            if alias_matches_token(alias, &base) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Find PIDs (and descendants) for a running game using native + Wine/Proton process matching.
+pub fn find_game_process_pids(
+    processes: &[ProcessSnapshot],
+    aliases: &[String],
+    self_pid: u32,
+) -> Vec<u32> {
+    let mut out = HashSet::new();
+    let mut queue = VecDeque::new();
+    let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::new();
+
+    for proc_info in processes {
+        if proc_info.pid == self_pid || proc_info.pid <= 1 || proc_info.is_thread {
+            continue;
+        }
+        if let Some(ppid) = proc_info.ppid {
+            if ppid > 1 && ppid != proc_info.pid {
+                children_by_ppid
+                    .entry(ppid)
+                    .or_default()
+                    .push(proc_info.pid);
+            }
+        }
+        if game_process_matches(aliases, proc_info) && out.insert(proc_info.pid) {
+            queue.push_back(proc_info.pid);
+        }
+    }
+
+    while let Some(parent) = queue.pop_front() {
+        if let Some(children) = children_by_ppid.get(&parent) {
+            for &child in children {
+                if child != self_pid && child > 1 && out.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+
+    let mut list: Vec<u32> = out.into_iter().collect();
+    list.sort_unstable();
+    list
+}
+
 pub fn resolve_app_binary(app: &str) -> Result<String> {
     let trimmed = app.trim();
     if trimmed.is_empty() {

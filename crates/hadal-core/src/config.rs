@@ -57,6 +57,8 @@ pub struct AppSettings {
     pub favorite_game_region: String,
     pub game_only_routing: bool,
     pub last_cluster_id: Option<String>,
+    pub dark_mode: bool,
+    pub matugen: bool,
 }
 
 impl Default for AppSettings {
@@ -73,6 +75,8 @@ impl Default for AppSettings {
             favorite_game_region: "eu-de".to_string(),
             game_only_routing: false,
             last_cluster_id: None,
+            dark_mode: true,
+            matugen: false,
         }
     }
 }

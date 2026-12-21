@@ -6,11 +6,13 @@ use tokio::net::UnixStream;
 
 use crate::config::daemon_socket_path;
 use crate::error::{Result, HadalError};
-use crate::gaming::PingStats;
+use crate::gaming::{DetectedGameServer, PingStats};
 use crate::platform::BoxFuture;
 use crate::split_tunnel::{SplitMode, SplitTunnelConfig};
 
-pub use crate::gaming::tournament::{prepare_connect_target, scan_gaming_with_daemon};
+pub use crate::gaming::tournament::{
+    detect_and_scan_gaming_with_daemon, prepare_connect_target, scan_gaming_with_daemon,
+};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -84,6 +86,9 @@ pub enum DaemonRequest {
         targets: Vec<VerifyTarget>,
         #[serde(default)]
         samples: Option<u32>,
+    },
+    DetectGameServer {
+        aliases: Vec<String>,
     },
     Shutdown,
 }
@@ -192,6 +197,7 @@ pub enum DaemonResponse {
     },
     WanGamingProbed(WanGamingProbe),
     GamingTunnelsVerified(Vec<VerifiedTunnelResult>),
+    GameServerDetected(Option<DetectedGameServer>),
     Ok,
     Error {
         message: String,

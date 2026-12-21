@@ -901,6 +901,25 @@ impl DaemonController {
                     message: e.to_string(),
                 },
             },
+            DaemonRequest::DetectGameServer { aliases } => {
+                let exclude_ep = {
+                    let guard = self.state.lock().await;
+                    guard
+                        .status
+                        .endpoint
+                        .as_deref()
+                        .and_then(|ep| ep.split(':').next())
+                        .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+                };
+                let sock_diag = self.backends.sock_diag.clone();
+                let found = tokio::task::spawn_blocking(move || {
+                    sock_diag.detect_game_server(&aliases, exclude_ep)
+                })
+                .await
+                .ok()
+                .flatten();
+                DaemonResponse::GameServerDetected(found)
+            }
             DaemonRequest::Shutdown => {
                 if let Some(tx) = shutdown_tx {
                     let _ = tx.send(true);

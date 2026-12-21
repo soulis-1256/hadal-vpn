@@ -273,7 +273,32 @@ pub async fn probe_gaming_candidates_with(
     doh: Arc<dyn DohTransport>,
     prober: Arc<dyn NetworkProber>,
 ) -> Result<GamingScanReport> {
-    let (target_host, target_coords) = resolve_gaming_target(game_id, region_id, custom_host)?;
+    probe_gaming_candidates_with_coords(
+        clusters,
+        game_id,
+        region_id,
+        custom_host,
+        user_coords,
+        None,
+        doh,
+        prober,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn probe_gaming_candidates_with_coords(
+    clusters: &[Cluster],
+    game_id: &str,
+    region_id: &str,
+    custom_host: Option<&str>,
+    user_coords: Option<(f64, f64)>,
+    override_target_coords: Option<(f64, f64)>,
+    doh: Arc<dyn DohTransport>,
+    prober: Arc<dyn NetworkProber>,
+) -> Result<GamingScanReport> {
+    let (target_host, resolved_coords) = resolve_gaming_target(game_id, region_id, custom_host)?;
+    let target_coords = override_target_coords.or(resolved_coords);
     let selected = select_candidate_clusters(clusters, user_coords, target_coords, 12);
 
     // Resolve target IPv4 pool once so baseline_direct, game_cidrs, and Stage-2 tunnel
@@ -379,5 +404,7 @@ pub async fn probe_gaming_candidates_with(
         recommended_mtu,
         candidates: probed,
         game_cidrs,
+        detected_server: None,
+        resolved_region_label: None,
     })
 }

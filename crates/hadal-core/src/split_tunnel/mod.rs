@@ -22,9 +22,10 @@ pub use policy::{
     SplitTunnelConfig, BYPASS_SLICE, DEFAULT_SLICE, VPN_SLICE,
 };
 pub use process::{
-    find_matching_pids_by_aliases, list_proc_snapshots, list_proc_snapshots_from,
-    parse_proc_stat_ppid, process_matches, read_proc_snapshot, read_proc_snapshot_from,
-    resolve_app_binary, ProcessInspector, ProcessSnapshot, SysinfoProcessInspector,
+    find_game_process_pids, find_matching_pids_by_aliases, game_process_matches,
+    list_proc_snapshots, list_proc_snapshots_from, parse_proc_stat_ppid, process_matches,
+    read_proc_snapshot, read_proc_snapshot_from, resolve_app_binary, ProcessInspector,
+    ProcessSnapshot, SysinfoProcessInspector,
 };
 
 #[cfg(test)]

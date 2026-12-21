@@ -19,6 +19,19 @@ pub struct GameProfile {
     pub id: String,
     pub name: String,
     pub regions: Vec<GameRegion>,
+    #[serde(default)]
+    pub process_aliases: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DetectedGameServer {
+    pub remote_ip: String,
+    pub remote_port: u16,
+    pub protocol: String,
+    pub matched_pid: u32,
+    pub process_name: String,
+    #[serde(default)]
+    pub packets: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -63,6 +76,10 @@ pub struct GamingScanReport {
     pub recommended_mtu: u16,
     pub candidates: Vec<EndpointCandidate>,
     pub game_cidrs: Vec<String>,
+    #[serde(default)]
+    pub detected_server: Option<DetectedGameServer>,
+    #[serde(default)]
+    pub resolved_region_label: Option<String>,
 }
 
 fn make_region(
@@ -105,7 +122,12 @@ fn aws_region_entry(code: &str) -> Option<(&'static str, &'static str, f64, f64)
     }
 }
 
-fn aws_game_profile(id: &str, name: &str, region_codes: &[&str]) -> GameProfile {
+fn aws_game_profile(
+    id: &str,
+    name: &str,
+    region_codes: &[&str],
+    process_aliases: &[&str],
+) -> GameProfile {
     let regions = region_codes
         .iter()
         .filter_map(|&code| {
@@ -124,6 +146,7 @@ fn aws_game_profile(id: &str, name: &str, region_codes: &[&str]) -> GameProfile 
         id: id.into(),
         name: name.into(),
         regions,
+        process_aliases: process_aliases.iter().map(|s| (*s).to_string()).collect(),
     }
 }
 
@@ -407,11 +430,19 @@ pub fn builtin_games() -> Vec<GameProfile> {
             .collect()
     };
 
+    let to_aliases = |rows: &[&str]| -> Vec<String> { rows.iter().map(|s| (*s).to_string()).collect() };
+
     vec![
         GameProfile {
             id: "fortnite".into(),
             name: "Fortnite".into(),
             regions: to_regions(FORTNITE_REGIONS),
+            process_aliases: to_aliases(&[
+                "fortniteclient-win64-shipping.exe",
+                "fortniteclient-win64-shipping",
+                "fortniteclient",
+                "fortnite",
+            ]),
         },
         aws_game_profile(
             "apex",
@@ -427,6 +458,7 @@ pub fn builtin_games() -> Vec<GameProfile> {
                 "ap-east-1",
                 "ap-southeast-2",
             ],
+            &["r5apex.exe", "r5apex_dx12.exe", "r5apex", "r5apex_dx12"],
         ),
         aws_game_profile(
             "pubg",
@@ -447,6 +479,7 @@ pub fn builtin_games() -> Vec<GameProfile> {
                 "ap-south-1",
                 "ap-southeast-2",
             ],
+            &["tslgame.exe", "tslgame"],
         ),
         aws_game_profile(
             "dbd",
@@ -468,29 +501,139 @@ pub fn builtin_games() -> Vec<GameProfile> {
                 "ap-south-1",
                 "ap-southeast-2",
             ],
+            &[
+                "deadbydaylight-win64-shipping.exe",
+                "deadbydaylight-egs-shipping.exe",
+                "deadbydaylight",
+            ],
         ),
         GameProfile {
             id: "ffxiv".into(),
             name: "FFXIV".into(),
             regions: to_regions(FFXIV_REGIONS),
+            process_aliases: to_aliases(&["ffxiv_dx11.exe", "ffxiv.exe", "ffxiv_dx11", "ffxiv"]),
         },
         GameProfile {
             id: "wot".into(),
             name: "World of Tanks".into(),
             regions: to_regions(WOT_REGIONS),
+            process_aliases: to_aliases(&["worldoftanks.exe", "worldoftanks"]),
         },
+        aws_game_profile(
+            "cs2",
+            "Counter-Strike 2",
+            &[
+                "eu-central-1",
+                "eu-west-1",
+                "eu-west-2",
+                "us-east-1",
+                "us-west-2",
+                "sa-east-1",
+                "ap-northeast-1",
+                "ap-southeast-1",
+                "ap-southeast-2",
+            ],
+            &["cs2", "cs2.exe"],
+        ),
+        aws_game_profile(
+            "rocketleague",
+            "Rocket League",
+            &[
+                "eu-central-1",
+                "eu-west-1",
+                "eu-west-2",
+                "us-east-1",
+                "us-west-2",
+                "sa-east-1",
+                "ap-northeast-1",
+                "ap-southeast-1",
+                "ap-southeast-2",
+            ],
+            &["rocketleague.exe", "rocketleague"],
+        ),
+        aws_game_profile(
+            "overwatch",
+            "Overwatch 2",
+            &[
+                "eu-central-1",
+                "eu-west-2",
+                "us-east-1",
+                "us-west-1",
+                "sa-east-1",
+                "ap-northeast-1",
+                "ap-northeast-2",
+                "ap-southeast-1",
+                "ap-southeast-2",
+            ],
+            &["overwatch.exe", "overwatch"],
+        ),
     ]
 }
 
-pub fn find_game_region(game_id: &str, region_id: &str) -> Option<GameRegion> {
+pub fn find_game_profile(game_id: &str) -> Option<GameProfile> {
     builtin_games()
         .into_iter()
         .find(|g| g.id.eq_ignore_ascii_case(game_id))
-        .and_then(|g| {
-            g.regions
-                .into_iter()
-                .find(|r| r.id.eq_ignore_ascii_case(region_id))
+}
+
+pub fn find_game_region(game_id: &str, region_id: &str) -> Option<GameRegion> {
+    find_game_profile(game_id).and_then(|g| {
+        g.regions
+            .into_iter()
+            .find(|r| r.id.eq_ignore_ascii_case(region_id))
+    })
+}
+
+/// Match detected live server coordinates (and optional ISP/cloud org hint) to the nearest
+/// pingable region for `game_id` (falling back across all built-in regions if needed).
+pub fn find_nearest_game_region(
+    game_id: &str,
+    lat: f64,
+    lon: f64,
+    org_hint: Option<&str>,
+) -> Option<GameRegion> {
+    let want_gcp = org_hint
+        .map(|s| {
+            let l = s.to_lowercase();
+            l.contains("google") || l.contains("gcp")
         })
+        .unwrap_or(false);
+    let want_aws = org_hint
+        .map(|s| {
+            let l = s.to_lowercase();
+            l.contains("amazon") || l.contains("aws")
+        })
+        .unwrap_or(false);
+
+    let score_region = |r: &GameRegion| -> f64 {
+        let dist = haversine_km(lat, lon, r.latitude, r.longitude);
+        let is_gcp = r.id.contains("gcp") || r.ping_host.contains("googleapis.com");
+        let is_aws = r.label.contains("AWS")
+            || r.ping_host.contains("amazonaws.com")
+            || r.ping_host.contains("epicgames.com");
+        let provider_bias = if (want_gcp && is_gcp) || (want_aws && is_aws) {
+            -120.0
+        } else {
+            0.0
+        };
+        dist + provider_bias
+    };
+
+    let candidates: Vec<GameRegion> = find_game_profile(game_id)
+        .map(|g| g.regions)
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| {
+            builtin_games()
+                .into_iter()
+                .flat_map(|g| g.regions)
+                .collect()
+        });
+
+    candidates.into_iter().min_by(|a, b| {
+        score_region(a)
+            .partial_cmp(&score_region(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })
 }
 
 /// Extract the bare host from a `host` or `host:port` string without duplicating port-splitting logic.

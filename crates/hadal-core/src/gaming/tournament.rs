@@ -9,7 +9,7 @@ use crate::gaming::doh::{
     discover_doh_ipv4s_with, resolve_fastest_endpoint_ip_with, ReqwestDohTransport,
 };
 use crate::gaming::probe::{
-    discover_wan_pmtu_with_prober, probe_gaming_candidates_with, SystemNetworkProber,
+    discover_wan_pmtu_with_prober, probe_gaming_candidates_with_coords, SystemNetworkProber,
 };
 use crate::gaming::selection::{
     finalize_gaming_candidates, pick_diverse_verify_targets, pick_pass2_finalists,
@@ -17,7 +17,8 @@ use crate::gaming::selection::{
 };
 use crate::gaming::traits::{DohTransport, NetworkProber};
 use crate::gaming::types::{
-    build_endpoint_candidate, recommended_wg_mtu, resolve_gaming_target, strip_host_port,
+    build_endpoint_candidate, cidrs_from_ipv4s, find_game_profile, find_nearest_game_region,
+    haversine_km, recommended_wg_mtu, resolve_gaming_target, strip_host_port, DetectedGameServer,
     EndpointCandidate, GamingScanReport,
 };
 use crate::ipc::{
@@ -178,6 +179,36 @@ pub async fn scan_gaming_with_deps(
     custom_host: Option<&str>,
     user_coords: Option<(f64, f64)>,
 ) -> Result<GamingScanReport> {
+    scan_gaming_with_deps_and_coords(
+        daemon,
+        doh,
+        prober,
+        keys,
+        registrar,
+        clusters,
+        game_id,
+        region_id,
+        custom_host,
+        user_coords,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn scan_gaming_with_deps_and_coords(
+    daemon: &dyn DaemonClient,
+    doh: Arc<dyn DohTransport>,
+    prober: Arc<dyn NetworkProber>,
+    keys: &dyn KeyPairGenerator,
+    registrar: Option<&dyn KeyRegistrar>,
+    clusters: &[Cluster],
+    game_id: &str,
+    region_id: &str,
+    custom_host: Option<&str>,
+    user_coords: Option<(f64, f64)>,
+    override_target_coords: Option<(f64, f64)>,
+) -> Result<GamingScanReport> {
     let status = daemon.status().await.ok();
     let needs_control_wan = status.as_ref().is_some_and(|s| {
         matches!(
@@ -187,12 +218,13 @@ pub async fn scan_gaming_with_deps(
     });
 
     if !needs_control_wan {
-        let mut report = probe_gaming_candidates_with(
+        let mut report = probe_gaming_candidates_with_coords(
             clusters,
             game_id,
             region_id,
             custom_host,
             user_coords,
+            override_target_coords,
             doh.clone(),
             prober,
         )
@@ -209,7 +241,8 @@ pub async fn scan_gaming_with_deps(
         return Ok(report);
     }
 
-    let (target_host, target_coords) = resolve_gaming_target(game_id, region_id, custom_host)?;
+    let (target_host, resolved_coords) = resolve_gaming_target(game_id, region_id, custom_host)?;
+    let target_coords = override_target_coords.or(resolved_coords);
     let selected = select_candidate_clusters(clusters, user_coords, target_coords, 12);
 
     let mut cluster_by_domain: HashMap<String, Cluster> = HashMap::new();
@@ -309,6 +342,8 @@ pub async fn scan_gaming_with_deps(
         recommended_mtu: recommended_wg_mtu(probe.wan_pmtu),
         candidates,
         game_cidrs: probe.game_cidrs,
+        detected_server: None,
+        resolved_region_label: None,
     };
 
     if is_protected {
@@ -457,4 +492,270 @@ async fn run_verify_pass(
     };
     apply_verified_results(report, results);
     true
+}
+
+#[derive(Debug, Clone)]
+struct DetectedIpGeo {
+    lat: f64,
+    lon: f64,
+    city: Option<String>,
+    country: Option<String>,
+    org: Option<String>,
+}
+
+fn parse_ipwho_geo(body: &[u8]) -> Option<DetectedIpGeo> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if v.get("success").and_then(|s| s.as_bool()) == Some(false) {
+        return None;
+    }
+    let lat = v.get("latitude")?.as_f64()?;
+    let lon = v.get("longitude")?.as_f64()?;
+    let city = v
+        .get("city")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let country = v
+        .get("country")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let org = v
+        .get("connection")
+        .and_then(|c| c.get("org").or_else(|| c.get("isp")))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    Some(DetectedIpGeo {
+        lat,
+        lon,
+        city,
+        country,
+        org,
+    })
+}
+
+async fn lookup_detected_ip_geo(
+    daemon: &dyn DaemonClient,
+    ip: &str,
+    via_daemon_control: bool,
+) -> Option<DetectedIpGeo> {
+    let url = format!("https://ipwho.is/{ip}");
+    if via_daemon_control {
+        if let Ok(DaemonResponse::Http {
+            status: 200..=299,
+            body,
+        }) = daemon
+            .send(&DaemonRequest::ControlHttp {
+                method: "GET".into(),
+                url,
+                headers: Vec::new(),
+                body: None,
+            })
+            .await
+        {
+            return parse_ipwho_geo(&body);
+        }
+        return None;
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(2500))
+        .build()
+        .ok()?;
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.bytes().await.ok()?;
+    parse_ipwho_geo(&body)
+}
+
+fn format_detected_region_label(
+    geo: Option<&DetectedIpGeo>,
+    detected: &DetectedGameServer,
+    fallback_region: Option<&str>,
+) -> String {
+    if let Some(g) = geo {
+        let place = match (g.city.as_deref(), g.country.as_deref()) {
+            (Some(c), Some(co)) if !c.eq_ignore_ascii_case(co) => format!("{c}, {co}"),
+            (Some(c), _) => c.to_string(),
+            (None, Some(co)) => co.to_string(),
+            (None, None) => String::new(),
+        };
+        if !place.is_empty() {
+            return place;
+        }
+    }
+    if let Some(reg) = fallback_region {
+        return reg.to_string();
+    }
+    format!("Live · {}:{}", detected.remote_ip, detected.remote_port)
+}
+
+fn prepend_detected_cidr(report: &mut GamingScanReport, remote_ip: &str) {
+    if let Ok(ip) = remote_ip.parse::<std::net::Ipv4Addr>() {
+        for cidr in cidrs_from_ipv4s(&[ip]).into_iter().rev() {
+            if let Some(pos) = report.game_cidrs.iter().position(|c| c == &cidr) {
+                report.game_cidrs.remove(pos);
+            }
+            report.game_cidrs.insert(0, cidr);
+        }
+    }
+}
+
+/// Detect the currently active game match server via `hadald` and run the full WireGuard
+/// gaming route tournament against it (automatically falling back to the co-located datacenter
+/// ping probe when the live match instance drops ICMP, while keeping the live match `/24` in
+/// `game_cidrs` for Game-Only Split).
+pub async fn detect_and_scan_gaming_with_daemon(
+    socket_path: &Path,
+    clusters: &[Cluster],
+    game_id: &str,
+    user_coords: Option<(f64, f64)>,
+    verify_client: Option<&HadalClient>,
+) -> Result<GamingScanReport> {
+    let daemon = UnixDaemonClient::new(socket_path);
+    let doh = Arc::new(ReqwestDohTransport::default_client(true)?);
+    let prober = Arc::new(SystemNetworkProber);
+    let keys = OsKeyPairGenerator;
+    let registrar: Option<&dyn KeyRegistrar> = verify_client.map(|c| c as &dyn KeyRegistrar);
+    detect_and_scan_gaming_with_deps(
+        &daemon,
+        doh,
+        prober,
+        &keys,
+        registrar,
+        clusters,
+        game_id,
+        user_coords,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn detect_and_scan_gaming_with_deps(
+    daemon: &dyn DaemonClient,
+    doh: Arc<dyn DohTransport>,
+    prober: Arc<dyn NetworkProber>,
+    keys: &dyn KeyPairGenerator,
+    registrar: Option<&dyn KeyRegistrar>,
+    clusters: &[Cluster],
+    game_id: &str,
+    user_coords: Option<(f64, f64)>,
+) -> Result<GamingScanReport> {
+    let profile = find_game_profile(game_id);
+    let display_name = profile
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| game_id.to_string());
+    let aliases = profile
+        .as_ref()
+        .map(|p| p.process_aliases.clone())
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| vec![game_id.to_string()]);
+
+    let resp = daemon
+        .send(&DaemonRequest::DetectGameServer { aliases })
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("unknown variant") {
+                HadalError::Custom(
+                    "Installed hadald is older than this client; restart hadald after rebuilding for live server auto-detection, or expand Manual target."
+                        .into(),
+                )
+            } else {
+                e
+            }
+        })?;
+
+    let detected = match resp {
+        DaemonResponse::GameServerDetected(Some(found)) => found,
+        DaemonResponse::GameServerDetected(None) => {
+            return Err(HadalError::Custom(format!(
+                "No active match server detected for {display_name}. Launch {display_name} and join a match, then hit Scan."
+            )));
+        }
+        other => {
+            return Err(HadalError::Custom(format!(
+                "Unexpected DetectGameServer response: {other:?}"
+            )));
+        }
+    };
+
+    let via_control = daemon
+        .status()
+        .await
+        .ok()
+        .is_some_and(|s| matches!(s.state, TunnelState::Protected | TunnelState::KillswitchLocked));
+
+    let geo = lookup_detected_ip_geo(daemon, &detected.remote_ip, via_control).await;
+    let geo_coords = geo.as_ref().map(|g| (g.lat, g.lon));
+
+    // Try probing the live match server IP directly first.
+    let mut report = scan_gaming_with_deps_and_coords(
+        daemon,
+        doh.clone(),
+        prober.clone(),
+        keys,
+        registrar,
+        clusters,
+        game_id,
+        "auto",
+        Some(&detected.remote_ip),
+        user_coords,
+        geo_coords,
+    )
+    .await?;
+
+    // Many cloud match instances (AWS GameLift / GCP) block ICMP even while actively streaming UDP.
+    // When direct ICMP fails, automatically re-probe the nearest co-located datacenter host so
+    // WireGuard verification measures real end-to-end RTT into the same region.
+    let mut fallback_region_label: Option<String> = None;
+    let has_verified = report
+        .candidates
+        .iter()
+        .any(|c| c.verified_tunnel_ms.is_some());
+    if report.baseline_direct.is_none() && !has_verified {
+        if let Some(ref g) = geo {
+            if let Some(region) =
+                find_nearest_game_region(game_id, g.lat, g.lon, g.org.as_deref())
+            {
+                let dist_km = haversine_km(g.lat, g.lon, region.latitude, region.longitude);
+                if dist_km <= 2_500.0 {
+                    if let Ok(dc_report) = scan_gaming_with_deps_and_coords(
+                        daemon,
+                        doh,
+                        prober,
+                        keys,
+                        registrar,
+                        clusters,
+                        game_id,
+                        &region.id,
+                        Some(&region.ping_host),
+                        user_coords,
+                        Some((region.latitude, region.longitude)),
+                    )
+                    .await
+                    {
+                        fallback_region_label = Some(region.label);
+                        report = dc_report;
+                    }
+                }
+            }
+        }
+    }
+
+    prepend_detected_cidr(&mut report, &detected.remote_ip);
+    report.resolved_region_label = Some(format_detected_region_label(
+        geo.as_ref(),
+        &detected,
+        fallback_region_label.as_deref(),
+    ));
+    report.detected_server = Some(detected);
+    Ok(report)
 }
