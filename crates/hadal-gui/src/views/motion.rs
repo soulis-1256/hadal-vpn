@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Div, Element, ElementId, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle, SpringAnimation, SpringConfig,
-    SpringPlayback, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    SpringPlayback, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 const WHEEL_SPRING: SpringConfig = SpringConfig::new(1600.0, 80.0, 1.0);
@@ -107,7 +108,7 @@ impl RenderOnce for ExpressiveCard {
                     }
                 });
             })
-            .hover(Styled::shadow_sm)
+            .when(hovered, Styled::shadow_sm)
             .active(move |style| style.rounded(px(press_r)))
             .with_spring(
                 spring_id,
@@ -239,5 +240,37 @@ impl RenderOnce for SmoothScroll {
                 })
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, div, rgb};
+
+    use super::*;
+
+    struct HoverCardHost;
+
+    impl Render for HoverCardHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let inner = div()
+                .id("hover-card-test")
+                .bg(rgb(0x0020_2338))
+                .hover(|s| s.bg(rgb(0x002b_304b)));
+            ExpressiveCard::with_radii(inner, 16.0, 11.5, 9.5)
+        }
+    }
+
+    #[gpui::test]
+    fn expressive_card_preserves_caller_hover_without_panicking(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| HoverCardHost);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                window.refresh();
+                cx.notify();
+            })
+            .expect("window renders cleanly");
+        cx.run_until_parked();
     }
 }

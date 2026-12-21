@@ -191,14 +191,14 @@ pub fn format_install_info() -> &'static str {
      \x20 sudo install -Dm755 target/release/hadal-gui /usr/local/bin/hadal-gui\n\
      \x20 sudo install -Dm644 contrib/hadald.service /etc/systemd/system/hadald.service\n\
      \x20 sudo install -Dm644 contrib/hadal-vpn.desktop /usr/local/share/applications/hadal-vpn.desktop\n\
-     \x20 sudo install -Dm644 crates/hadal-gui/src-tauri/icons/128x128.png /usr/local/share/icons/hicolor/128x128/apps/hadal-vpn.png\n\
+     \x20 sudo install -Dm644 crates/hadal-gui/icons/128x128.png /usr/local/share/icons/hicolor/128x128/apps/hadal-vpn.png\n\
      \x20 install -Dm644 contrib/hadal-gui.service ~/.config/systemd/user/hadal-gui.service\n\
      \x20 sudo groupadd -f network && sudo usermod -aG network \"$USER\"\n\
      \x20 sudo systemctl daemon-reload && sudo systemctl enable --now hadald\n\
      \x20 systemctl --user daemon-reload && systemctl --user enable --now hadal-gui\n\
      \n\
      Fast dev loop (no hadald restart):\n\
-     \x20 ./scripts/dev.sh gui        # hot-reload Tauri + SolidJS UI\n\
+     \x20 ./scripts/dev.sh gui        # run native GPUI popover against live hadald\n\
      \x20 ./scripts/dev.sh cli status # run CLI against live hadald\n\
      \n\
      Optional Hyprland 0.55+/0.57+ Lua tray popover rules:\n\

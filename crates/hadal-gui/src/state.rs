@@ -23,7 +23,7 @@ pub struct DaemonEnvelope {
     pub error: Option<String>,
 }
 
-/// Core injectable Tauri backend services.
+/// Core injectable GPUI backend services.
 #[derive(Clone)]
 pub struct AppServices {
     pub account: Arc<dyn AccountApi>,
@@ -34,7 +34,7 @@ pub struct AppServices {
     pub emitter: Arc<dyn StatusEmitter>,
 }
 
-/// Stateful backend orchestrator driving all Tauri IPC commands, tray actions, and background polling.
+/// Stateful backend orchestrator driving all GPUI actions, tray commands, and background polling.
 pub struct AppController {
     services: AppServices,
     clusters_cache: Mutex<Vec<Cluster>>,

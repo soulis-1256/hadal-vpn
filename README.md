@@ -2,7 +2,7 @@
 
 A Linux-native, open-source WireGuard VPN client built for Surfshark accounts around a privileged Rust network daemon (`hadald`), a terminal controller (`hadal-cli`), and a native GPU-accelerated GPUI desktop tray popover (`hadal-gui`) with Material 3 Expressive styling and Dux Shell / Matugen color sync.
 
-![Hadal VPN — 3D Orbit Globe, Exit Nodes, Gaming Route Tournament, and cgroupv2 Split Tunneling](assets/hadal-preview.png)
+![Hadal VPN — Material 3 Expressive GPUI Popover: Locations, Gaming Boost, cgroupv2 Split Tunneling, and Settings](assets/hadal-preview.png)
 
 > **Unofficial Client:** Hadal VPN is an independent, community-developed open-source project. It is not affiliated with, endorsed by, or sponsored by Surfshark B.V.
 >
@@ -13,7 +13,7 @@ A Linux-native, open-source WireGuard VPN client built for Surfshark accounts ar
 - **`hadal-core`**: Surfshark API auth (6-char Quick Pair code + automatic JWT refresh, no password handling), cluster discovery, Gaming Mode DoH/ICMP probing, XDG `.desktop` + `cgroupv2` split-tunnel helpers, and Unix-socket IPC schema.
 - **`hadald`**: Privileged `systemd` daemon running as `root` and listening on `/run/hadald/hadald.sock` (`0660 root:network`). Manages kernel WireGuard (`hadal-wg`), policy routing (`table 51839`), `nftables` killswitch / IPv6 / DNS leak locks, `systemd-resolved` D-Bus DNS-over-TLS, `NETLINK_SOCK_DIAG` socket handoff, and `CONTROL_FWMARK` (`0xca6d`) control-plane probes.
 - **`hadal-cli`**: Fast CLI for login, connection management, Gaming Mode scans, `cgroupv2` split tunneling, and diagnostics.
-- **`hadal-gui`**: Compact `396×560` native GPUI tray-resident popover (`StatusNotifierItem` via `gpui-tray`) with Material 3 Expressive styling, live Dux / Matugen theme sync, direct searchable country/city list, and optional Hyprland Lua snapping (`contrib/hyprland-hadal.lua`).
+- **`hadal-gui`**: Compact `396×560` native GPUI tray-resident popover (`StatusNotifierItem` via `gpui-tray`) with Material 3 Expressive styling, Light/Dark & live Dux / Matugen theme sync, direct searchable country/city list, auto-detected Gaming Boost, and optional Hyprland Lua snapping (`contrib/hyprland-hadal.lua`).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md) for deep-dive technical and UI documentation.
 
@@ -63,7 +63,7 @@ systemctl --user enable --now hadal-gui.service
 1. One-command build, install, and service restart:
 
 ```bash
-./scripts/install.sh              # builds frontend + release binaries, installs, restarts hadald & hadal-gui
+./scripts/install.sh              # builds release binaries, installs, restarts hadald & hadal-gui
 ./scripts/install.sh --reconnect  # same, and reconnects to your previous VPN node after hadald restarts
 ./scripts/install.sh --ui-only    # rebuild & restart only hadal-gui + hadal-cli (keeps VPN connected)
 ```
@@ -105,7 +105,9 @@ hadal-cli split status
 ```
 
 ### Desktop Tray App (`hadal-gui`)
-Launch `hadal-gui` from your app launcher or terminal (`Escape` or `-` minimizes to the tray).
+Launch `hadal-gui` from your app launcher or terminal (`Escape` or `-` minimizes to the tray). Switch between **Material 3 Expressive Dark**, **Light**, or live **Dux Matugen** desktop color sync from **Settings → Appearance**:
+
+![Hadal VPN — Material 3 Expressive Dark, Light, and live Dux Matugen color sync](assets/hadal-themes.png)
 
 ---
 

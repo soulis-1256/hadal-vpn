@@ -22,7 +22,7 @@ crates/
 
 ```text
 ┌─────────────────────────────┐      ┌──────────────────────────────┐
-│  hadal-gui (SolidJS Tray)   │      │  hadal-cli (CLI)             │
+│  hadal-gui (GPUI Tray)      │      │  hadal-cli (CLI)             │
 │  Unprivileged user process  │      │  Unprivileged user process   │
 └──────────────┬──────────────┘      └──────────────┬───────────────┘
                └──────────────────┬─────────────────┘

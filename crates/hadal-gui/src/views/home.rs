@@ -349,6 +349,7 @@ pub fn render_home_view(
         .px(px(14.0))
         .pt(px(10.0))
         .pb(px(12.0))
+        .rounded_b(px(21.0))
         .border_t_1()
         .border_color(theme.line.opacity(0.65))
         .bg(theme.surface)

@@ -63,7 +63,7 @@ impl From<DaemonIpcError> for String {
     }
 }
 
-/// Surfshark account & server API abstraction for Tauri backend testing.
+/// Surfshark account & server API abstraction for GUI backend testing.
 pub trait AccountApi: Send + Sync {
     fn is_logged_in(&self) -> BoxFuture<'_, bool>;
     fn create_remote_login(&self) -> BoxFuture<'_, Result<RemoteCodeResponse, String>>;
@@ -390,7 +390,7 @@ impl SettingsAndSplitBackend for SystemSettingsAndSplitBackend {
     }
 }
 
-/// Sink for pushing daemon status updates to the UI webview.
+/// Sink for pushing daemon status updates to the GPUI foreground loop.
 pub trait StatusEmitter: Send + Sync {
     fn emit_daemon_status(&self, env: &DaemonEnvelope);
 }
