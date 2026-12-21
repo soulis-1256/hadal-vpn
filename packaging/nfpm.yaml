@@ -5,7 +5,7 @@ version: "${VERSION}"
 section: "net"
 priority: "optional"
 maintainer: "soulis-1256 <tasosandreou01@gmail.com>"
-description: "Unofficial Linux WireGuard VPN daemon, CLI, and tray popover for Surfshark accounts"
+description: "Unofficial Linux WireGuard VPN daemon, CLI, and native GPUI tray popover for Surfshark accounts"
 homepage: "https://github.com/soulis-1256/hadal-vpn"
 license: "GPL-3.0-or-later"
 
@@ -22,25 +22,34 @@ overrides:
     depends:
       - nftables
       - iputils-ping
-      - libwebkit2gtk-4.1-0
-      - libgtk-3-0
-      - libsoup-3.0-0
+      - libvulkan1
+      - libwayland-client0
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libfontconfig1
       - systemd
   rpm:
     depends:
       - nftables
       - iputils
-      - webkit2gtk4.1
-      - gtk3
-      - libsoup3
+      - vulkan-loader
+      - libwayland-client
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - fontconfig
       - systemd
   archlinux:
     depends:
       - nftables
       - iputils
-      - webkit2gtk-4.1
-      - gtk3
-      - libsoup3
+      - vulkan-icd-loader
+      - wayland
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - fontconfig
       - systemd
 
 contents:
@@ -72,7 +81,7 @@ contents:
     dst: /usr/share/applications/hadal-vpn.desktop
     file_info:
       mode: 0644
-  - src: crates/hadal-gui/src-tauri/icons/128x128.png
+  - src: crates/hadal-gui/icons/128x128.png
     dst: /usr/share/icons/hicolor/128x128/apps/hadal-vpn.png
     file_info:
       mode: 0644

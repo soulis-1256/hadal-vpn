@@ -11,7 +11,7 @@ Usage: scripts/dev.sh <command> [args...]
 Run or deploy UI/CLI edits fast without touching the privileged hadald daemon.
 
 Commands:
-  gui              Run `bun run tauri dev` with live hot-reload against the running hadald
+  gui              Run native GPUI `cargo run -p hadal-gui -- --show` against the running hadald
                    (temporarily stops hadal-gui.service if active, restarts it on exit)
   cli [args...]    Run `cargo run -p hadal-cli -- [args...]` against the running hadald
   ui               Rebuild and install only hadal-gui + hadal-cli (keeps VPN connected)
@@ -42,9 +42,7 @@ case "$cmd" in
       fi
     }
     trap cleanup EXIT INT TERM
-    cd "$REPO_ROOT/crates/hadal-gui"
-    bun install
-    bun run tauri dev
+    cargo run -p hadal-gui -- --show
     ;;
   cli)
     exec cargo run -p hadal-cli -- "$@"

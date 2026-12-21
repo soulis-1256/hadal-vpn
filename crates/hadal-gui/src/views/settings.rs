@@ -1,0 +1,443 @@
+use gpui::{
+    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
+    px,
+};
+use hadal_core::{AutoConnectMode, SplitMode};
+
+use crate::store::{HadalStore, Route, set_auto_connect_enabled};
+use crate::theme::{FONT_MONO, HadalTheme};
+use crate::views::motion::{ExpressiveCard, SmoothScroll};
+use crate::views::{
+    PopoverInputs, hadal_icon, m3_switch, m3_text_field, pill_btn, setting_row, settings_section,
+    settings_segment,
+};
+
+#[derive(Clone, Copy)]
+enum RowCorners {
+    Top,
+    Bottom,
+}
+
+/// Material 3 Expressive Settings view modeled directly after LightNote's settings panel.
+#[allow(clippy::too_many_lines)]
+pub fn render_settings_view(
+    store: &Entity<HadalStore>,
+    theme: &HadalTheme,
+    inputs: &PopoverInputs,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let state = store.read(cx);
+    let is_dark = state.is_dark();
+    let matugen = state.settings.matugen;
+    let ks_checked = state.daemon.status.killswitch || state.settings.killswitch;
+    let ipv6_block = state.settings.ipv6_block;
+    let bypass_lan = state.settings.bypass_lan;
+    let auto_mtu = state.settings.auto_mtu;
+    let auto_connect = state.settings.auto_connect;
+    let email = state
+        .user_me
+        .as_ref()
+        .and_then(|u| u.email.clone())
+        .unwrap_or_else(|| "Authenticated session".to_string());
+
+    let split_summary = {
+        let st = &state.settings.split_tunnel;
+        match st.mode {
+            SplitMode::Off => "Disabled — all apps use tunnel".to_string(),
+            SplitMode::Bypass => {
+                let n = st.apps_for_mode(SplitMode::Bypass).len();
+                format!("Bypass VPN · {n} {}", if n == 1 { "app" } else { "apps" })
+            }
+            SplitMode::OnlyVpn => {
+                let n = st.apps_for_mode(SplitMode::OnlyVpn).len();
+                format!("Route via VPN · {n} {}", if n == 1 { "app" } else { "apps" })
+            }
+        }
+    };
+    let gaming_summary = state
+        .active_game()
+        .map(|g| format!("{} · Auto-detect on Scan", g.name))
+        .unwrap_or_else(|| "Optimize route ping for games".to_string());
+
+    // 1. Appearance (LightNote sibling: Dark mode + Dux Matugen)
+    let st_dark = store.clone();
+    let st_matugen = store.clone();
+    let appearance = settings_segment(theme)
+        .child(setting_row(
+            Some(if is_dark { "moon" } else { "sun" }),
+            "Dark mode",
+            "Use a dark color scheme.",
+            m3_switch("set-dark-sw", is_dark, false, theme, move |_, _, cx| {
+                st_dark.update(cx, HadalStore::toggle_dark_mode);
+            }),
+            false,
+            theme,
+        ))
+        .child(setting_row(
+            Some("palette"),
+            "Dux Matugen",
+            "Follow your desktop colors.",
+            m3_switch("set-matugen-sw", matugen, false, theme, move |_, _, cx| {
+                st_matugen.update(cx, HadalStore::toggle_matugen);
+            }),
+            true,
+            theme,
+        ));
+
+    // 2. Protection & Network
+    let st_ks = store.clone();
+    let st_ipv6 = store.clone();
+    let st_lan = store.clone();
+    let st_mtu = store.clone();
+    let mut protection = settings_segment(theme)
+        .child(setting_row(
+            Some("shield"),
+            "Killswitch + DNS Lock",
+            "Block non-VPN traffic & lock DNS.",
+            m3_switch("set-ks-sw", ks_checked, true, theme, move |_, _, cx| {
+                st_ks.update(cx, |s, cx| s.toggle_killswitch(!ks_checked, cx));
+            }),
+            false,
+            theme,
+        ))
+        .child(setting_row(
+            Some("lock"),
+            "Block IPv6 Traffic",
+            "Prevent dual-stack leaks outside WireGuard.",
+            m3_switch("set-ipv6-sw", ipv6_block, false, theme, move |_, _, cx| {
+                st_ipv6.update(cx, |s, cx| {
+                    s.update_settings(|cfg| cfg.ipv6_block = !cfg.ipv6_block, cx);
+                });
+            }),
+            true,
+            theme,
+        ))
+        .child(setting_row(
+            Some("wifi"),
+            "Bypass Local Network",
+            "Keep LAN subnets direct outside VPN.",
+            m3_switch("set-lan-sw", bypass_lan, false, theme, move |_, _, cx| {
+                st_lan.update(cx, |s, cx| {
+                    s.update_settings(|cfg| cfg.bypass_lan = !cfg.bypass_lan, cx);
+                });
+            }),
+            true,
+            theme,
+        ))
+        .child(setting_row(
+            Some("server"),
+            "Auto PMTU",
+            "Probe upstream WAN MTU automatically.",
+            m3_switch("set-mtu-sw", auto_mtu, false, theme, move |_, _, cx| {
+                st_mtu.update(cx, |s, cx| {
+                    s.update_settings(|cfg| cfg.auto_mtu = !cfg.auto_mtu, cx);
+                });
+            }),
+            true,
+            theme,
+        ));
+
+    if !auto_mtu {
+        protection = protection.child(setting_row(
+            None,
+            "Manual MTU",
+            "WireGuard payload cap (1280–1440).",
+            div()
+                .w(px(86.0))
+                .flex_none()
+                .child(m3_text_field(&inputs.manual_mtu, None, 34.0, theme, window, cx))
+                .into_any_element(),
+            true,
+            theme,
+        ));
+    }
+
+    // 3. Startup
+    let st_auto = store.clone();
+    let st_auto_gaming = store.clone();
+    let auto_enabled = auto_connect != AutoConnectMode::Off;
+    let auto_gaming = auto_connect == AutoConnectMode::GamingBest;
+    let mut startup = settings_segment(theme).child(setting_row(
+        Some("power"),
+        "Connect on Startup",
+        if auto_gaming {
+            "Run Gaming Boost automatically on login."
+        } else {
+            "Auto-connect to your last server on login."
+        },
+        m3_switch("set-auto-sw", auto_enabled, false, theme, move |_, _, cx| {
+            st_auto.update(cx, |s, cx| {
+                s.update_settings(|cfg| set_auto_connect_enabled(cfg, !auto_enabled), cx);
+            });
+        }),
+        false,
+        theme,
+    ));
+
+    if auto_enabled {
+        startup = startup.child(setting_row(
+            Some("zap"),
+            "Use Gaming Boost",
+            "Scan & connect fastest route for favorite game.",
+            m3_switch("set-auto-game-sw", auto_gaming, false, theme, move |_, _, cx| {
+                st_auto_gaming.update(cx, |s, cx| {
+                    s.update_settings(
+                        |cfg| {
+                            cfg.auto_connect = if auto_gaming {
+                                AutoConnectMode::LastServer
+                            } else {
+                                AutoConnectMode::GamingBest
+                            };
+                        },
+                        cx,
+                    );
+                });
+            }),
+            true,
+            theme,
+        ));
+    }
+
+    // 4. Applications & Gaming (explicit top/bottom corner matching so hover never pokes outside!)
+    let st_split = store.clone();
+    let st_gaming = store.clone();
+    let apps_section = settings_segment(theme)
+        .child(nav_row(
+            "set-open-split",
+            "git-branch",
+            "Split Tunneling",
+            split_summary,
+            false,
+            RowCorners::Top,
+            theme,
+            move |_, _, cx| {
+                st_split.update(cx, |s, cx| s.open_route(Route::SplitTunnel, cx));
+            },
+        ))
+        .child(nav_row(
+            "set-open-gaming",
+            "zap",
+            "Gaming Boost",
+            gaming_summary,
+            true,
+            RowCorners::Bottom,
+            theme,
+            move |_, _, cx| {
+                st_gaming.update(cx, |s, cx| s.open_route(Route::Gaming, cx));
+            },
+        ));
+
+    // 5. Account + About
+    let st_signout = store.clone();
+    let st_about = store.clone();
+    let account = settings_segment(theme).child(
+        div()
+            .w_full()
+            .p(px(13.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(13.5))
+                    .text_color(theme.ink)
+                    .truncate()
+                    .child(email),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(pill_btn(
+                        "set-sign-out",
+                        "Sign Out",
+                        Some("log-out"),
+                        36.0,
+                        theme.soft,
+                        theme.ink,
+                        None,
+                        theme.select,
+                        false,
+                        move |_, _, cx| {
+                            st_signout.update(cx, HadalStore::sign_out);
+                        },
+                    )))
+                    .child(div().flex_1().child(pill_btn(
+                        "set-quit-app",
+                        "Quit App",
+                        Some("power"),
+                        36.0,
+                        theme.danger_bg,
+                        theme.danger,
+                        None,
+                        theme.danger.opacity(0.22),
+                        false,
+                        |_, _, cx| {
+                            cx.quit();
+                        },
+                    ))),
+            ),
+    );
+
+    // Standalone About card uses LightNote's spring-morphed ExpressiveCard (zero square hover edges!)
+    let hover = theme.soft;
+    let about_seg = ExpressiveCard::with_radii(
+        div()
+            .id("set-open-about")
+            .w_full()
+            .px(px(13.0))
+            .py(px(11.0))
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.line.opacity(0.65))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, _, cx| {
+                st_about.update(cx, |s, cx| s.open_route(Route::About, cx));
+            })
+            .child(
+                div()
+                    .w(px(30.0))
+                    .h(px(30.0))
+                    .rounded(px(10.0))
+                    .bg(theme.soft)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(hadal_icon("info", 15.0, theme.accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.5))
+                    .child(
+                        div()
+                            .text_size(px(14.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.ink)
+                            .child("About & Licenses"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(format!("v{} · GPL-3.0-or-later", env!("CARGO_PKG_VERSION"))),
+                    ),
+            )
+            .child(hadal_icon("right", 15.0, theme.muted)),
+        18.0,
+        13.0,
+        10.0,
+    );
+
+    let body = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .pb(px(16.0))
+        .child(settings_section("Appearance", appearance, theme))
+        .child(settings_section("Protection & Network", protection, theme))
+        .child(settings_section("Startup", startup, theme))
+        .child(settings_section("Applications & Gaming", apps_section, theme))
+        .child(settings_section("Account", account, theme))
+        .child(about_seg);
+
+    div()
+        .id("settings-view-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(px(14.0))
+        .pt(px(12.0))
+        .child(body)
+        .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.settings))
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn nav_row(
+    id: &'static str,
+    icon: &'static str,
+    title: &'static str,
+    subtitle: String,
+    divider: bool,
+    corners: RowCorners,
+    theme: &HadalTheme,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let hover = theme.soft;
+    div()
+        .id(id)
+        .w_full()
+        .px(px(13.0))
+        .py(px(11.0))
+        .when(matches!(corners, RowCorners::Top), |el| el.rounded_t(px(17.0)))
+        .when(matches!(corners, RowCorners::Bottom), |el| el.rounded_b(px(17.0)))
+        .when(divider, |el| el.border_t_1().border_color(theme.line.opacity(0.65)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(on_click)
+        .child(
+            div()
+                .w(px(30.0))
+                .h(px(30.0))
+                .rounded(px(10.0))
+                .bg(theme.soft)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(hadal_icon(icon, 15.0, theme.accent)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.5))
+                .child(
+                    div()
+                        .text_size(px(14.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.ink)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.muted)
+                        .truncate()
+                        .child(subtitle),
+                ),
+        )
+        .child(hadal_icon("right", 15.0, theme.muted))
+        .into_any_element()
+}

@@ -116,8 +116,8 @@ install_from_dir() {
   sudo install -Dm755 "$bin_root/hadal-cli" "$BIN_DIR/hadal-cli"
   sudo install -Dm755 "$bin_root/hadal-gui" "$BIN_DIR/hadal-gui"
   sudo install -Dm644 "$root/contrib/hadal-vpn.desktop" "$DESKTOP_DIR/hadal-vpn.desktop"
-  if [[ -f "$root/crates/hadal-gui/src-tauri/icons/128x128.png" ]]; then
-    sudo install -Dm644 "$root/crates/hadal-gui/src-tauri/icons/128x128.png" "$ICON_DIR/hadal-vpn.png"
+  if [[ -f "$root/crates/hadal-gui/icons/128x128.png" ]]; then
+    sudo install -Dm644 "$root/crates/hadal-gui/icons/128x128.png" "$ICON_DIR/hadal-vpn.png"
   elif [[ -f "$root/contrib/hadal-vpn.png" ]]; then
     sudo install -Dm644 "$root/contrib/hadal-vpn.png" "$ICON_DIR/hadal-vpn.png"
   fi
@@ -216,8 +216,6 @@ fi
 cd "$REPO_ROOT"
 
 if [[ "$NO_BUILD" -eq 0 ]]; then
-  echo "Building SolidJS frontend..."
-  (cd "$REPO_ROOT/crates/hadal-gui" && bun install --frozen-lockfile && bun run build)
   if [[ "$UI_ONLY" -eq 1 ]]; then
     echo "Building release hadal-cli and hadal-gui..."
     cargo build --release -p hadal-cli -p hadal-gui

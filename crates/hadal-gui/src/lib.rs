@@ -1,0 +1,10 @@
+pub mod assets;
+pub mod backend;
+pub mod hyprland;
+pub mod notifications;
+pub mod state;
+pub mod store;
+pub mod theme;
+pub mod tray;
+pub mod views;
+pub mod windows;

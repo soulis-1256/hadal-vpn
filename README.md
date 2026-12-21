@@ -1,6 +1,6 @@
 # Hadal VPN
 
-A Linux-native, open-source WireGuard VPN client built for Surfshark accounts around a privileged Rust network daemon (`hadald`), a terminal controller (`hadal-cli`), and a tray-first Tauri v2 + SolidJS desktop popover (`hadal-gui`).
+A Linux-native, open-source WireGuard VPN client built for Surfshark accounts around a privileged Rust network daemon (`hadald`), a terminal controller (`hadal-cli`), and a native GPU-accelerated GPUI desktop tray popover (`hadal-gui`) with Material 3 Expressive styling and Dux Shell / Matugen color sync.
 
 ![Hadal VPN — 3D Orbit Globe, Exit Nodes, Gaming Route Tournament, and cgroupv2 Split Tunneling](assets/hadal-preview.png)
 
@@ -13,7 +13,7 @@ A Linux-native, open-source WireGuard VPN client built for Surfshark accounts ar
 - **`hadal-core`**: Surfshark API auth (6-char Quick Pair code + automatic JWT refresh, no password handling), cluster discovery, Gaming Mode DoH/ICMP probing, XDG `.desktop` + `cgroupv2` split-tunnel helpers, and Unix-socket IPC schema.
 - **`hadald`**: Privileged `systemd` daemon running as `root` and listening on `/run/hadald/hadald.sock` (`0660 root:network`). Manages kernel WireGuard (`hadal-wg`), policy routing (`table 51839`), `nftables` killswitch / IPv6 / DNS leak locks, `systemd-resolved` D-Bus DNS-over-TLS, `NETLINK_SOCK_DIAG` socket handoff, and `CONTROL_FWMARK` (`0xca6d`) control-plane probes.
 - **`hadal-cli`**: Fast CLI for login, connection management, Gaming Mode scans, `cgroupv2` split tunneling, and diagnostics.
-- **`hadal-gui`**: Compact `360×540` tray-resident popover (`StatusNotifierItem` via `ksni`) with optional Hyprland Lua snapping (`contrib/hyprland-hadal.lua`).
+- **`hadal-gui`**: Compact `396×560` native GPUI tray-resident popover (`StatusNotifierItem` via `gpui-tray`) with Material 3 Expressive styling, live Dux / Matugen theme sync, direct searchable country/city list, and optional Hyprland Lua snapping (`contrib/hyprland-hadal.lua`).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md) for deep-dive technical and UI documentation.
 
@@ -25,15 +25,14 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md) for deep-dive 
 - Linux kernel with WireGuard (`CONFIG_WIREGUARD`) and `cgroupv2` unified hierarchy
 - `systemd` and `systemd-resolved` (or `resolv.conf` fallback via `--dns-mode resolv-conf`)
 - `nftables` (`nft` binary) and `iputils` (`ping` with `-M do` and `-m` fwmark support)
-- For `hadal-gui`: `webkit2gtk-4.1`, `gtk3`, `libsoup3`, and a `StatusNotifierItem` system tray host (e.g. Waybar, Quickshell/DMS, KDE, GNOME AppIndicator)
+- For `hadal-gui`: Vulkan driver + `wayland`/`libxcb`, `libxkbcommon`, `fontconfig`, and a `StatusNotifierItem` system tray host (e.g. Waybar, Quickshell/DMS, KDE, GNOME AppIndicator)
 
 ### Build Dependencies
-- **Rust toolchain** (`cargo`, `rustc`)
-- **Bun** (for the SolidJS frontend in `crates/hadal-gui`)
+- **Rust toolchain** (`cargo`, `rustc`) + `lld`
 - System dev packages:
-  - **Arch / CachyOS:** `base-devel pkgconf webkit2gtk-4.1 gtk3 libsoup3 openssl nftables iputils`
-  - **Debian / Ubuntu (22.04+):** `build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libssl-dev nftables iputils-ping`
-  - **Fedora:** `gcc pkgconf webkit2gtk4.1-devel gtk3-devel libsoup3-devel openssl-devel nftables iputils`
+  - **Arch / CachyOS:** `base-devel lld pkgconf wayland libxcb libxkbcommon libxkbcommon-x11 fontconfig freetype2 vulkan-headers openssl nftables iputils`
+  - **Debian / Ubuntu (22.04+):** `build-essential lld pkg-config libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libudev-dev libdbus-1-dev libssl-dev nftables iputils-ping`
+  - **Fedora:** `gcc lld pkgconf wayland-devel libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel freetype-devel vulkan-loader-devel dbus-devel openssl-devel nftables iputils`
 
 ---
 
@@ -72,7 +71,7 @@ systemctl --user enable --now hadal-gui.service
 2. Fast local development without restarting `hadald`:
 
 ```bash
-./scripts/dev.sh gui              # runs `bun run tauri dev` with hot-reload against the live hadald
+./scripts/dev.sh gui              # runs `cargo run -p hadal-gui -- --show` against the live hadald
 ./scripts/dev.sh cli status       # runs `cargo run -p hadal-cli` against the live hadald
 ```
 
@@ -115,10 +114,7 @@ Launch `hadal-gui` from your app launcher or terminal (`Escape` or `-` minimizes
 ```bash
 # Tier 1: Rust unit & DI tests + unprivileged nftables syntax validation (`unshare -Urn`)
 cargo test --workspace --exclude hadald
-cargo test -p hadald --lib
-
-# Frontend typecheck & Vitest suite
-cd crates/hadal-gui && bun run typecheck && bun run test
+cargo test -p hadald --lib --test daemon_tests
 
 # Tier 2: Full kernel netns + veth + WireGuard + AF_PACKET leak & split-tunnel E2E suite
 cargo test -p hadald --test netns_e2e -- --nocapture
