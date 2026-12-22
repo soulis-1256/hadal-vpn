@@ -85,6 +85,10 @@ contents:
     dst: /usr/share/icons/hicolor/128x128/apps/hadal-vpn.png
     file_info:
       mode: 0644
+  - src: crates/hadal-gui/icons/hadal-vpn.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/hadal-vpn.svg
+    file_info:
+      mode: 0644
   - src: contrib/hyprland-hadal.lua
     dst: /usr/share/doc/hadal-vpn/hyprland-hadal.lua
     file_info:

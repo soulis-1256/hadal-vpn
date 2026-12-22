@@ -207,11 +207,14 @@ pub fn render_nftables_script_with_cgroups(spec: &FirewallSpec, valid_cgroups: &
         }
     }
 
-    // 2b. Forward TCP MSS clamping (prevents PMTU blackholes for forwarded Docker/VM/bridge traffic
-    // traversing a lower-MTU WireGuard tunnel from a 1500-MTU bridge).
-    // - Egress SYN (`oifname`): `rt mtu` clamps SYN MSS to the outgoing tunnel route MTU.
-    // - Ingress SYN-ACK (`iifname`): `rt mtu` points at the 1500-MTU bridge, so clamp explicitly
-    //   against the active tunnel MTU (`mtu - 40` IPv4 / `mtu - 60` IPv6) only when larger.
+    // 2b. Tunnel TCP MSS clamping across forwarded AND host-originated traffic (prevents PMTU
+    // blackholes on oversized post-quantum TLS ClientHellos, Docker/VM bridges, and OnlyVpn
+    // split-tunnel sockets re-routed from a 1500-MTU NIC onto a lower-MTU WireGuard tunnel).
+    // - `forward_mss` (`hook forward`): clamps bridged/forwarded SYNs (`rt mtu`) and SYN-ACKs (`wg_mtu`).
+    // - `tunnel_mss_out` (`hook postrouting`): runs AFTER `mangle_out` re-routing so local/OnlyVpn
+    //   egress SYNs leaving `hadal-wg` never advertise an MSS larger than `wg_mtu`.
+    // - `tunnel_mss_in` (`hook input`): shrink-clamps incoming SYN-ACK MSS on `hadal-wg` so the
+    //   host TCP stack never sends segments exceeding `wg_mtu` even on cached routes.
     if spec.tunnel_active {
         out.push_str("  chain forward_mss {\n");
         out.push_str("    type filter hook forward priority mangle; policy accept;\n");
@@ -232,6 +235,43 @@ pub fn render_nftables_script_with_cgroups(spec: &FirewallSpec, valid_cgroups: &
             ));
         }
         out.push_str("  }\n");
+
+        out.push_str("  chain tunnel_mss_out {\n");
+        out.push_str("    type filter hook postrouting priority mangle; policy accept;\n");
+        if let Some(mtu) = spec.wg_mtu.filter(|&m| m >= 576) {
+            let mss_v4 = mtu - 40;
+            let mss_v6 = mtu - 60;
+            out.push_str(&format!(
+                "    oifname \"{}\" meta nfproto ipv4 tcp flags syn / syn,rst tcp option maxseg size > {mss_v4} tcp option maxseg size set {mss_v4}\n",
+                spec.wg_iface
+            ));
+            out.push_str(&format!(
+                "    oifname \"{}\" meta nfproto ipv6 tcp flags syn / syn,rst tcp option maxseg size > {mss_v6} tcp option maxseg size set {mss_v6}\n",
+                spec.wg_iface
+            ));
+        } else {
+            out.push_str(&format!(
+                "    oifname \"{}\" tcp flags syn / syn,rst tcp option maxseg size set rt mtu\n",
+                spec.wg_iface
+            ));
+        }
+        out.push_str("  }\n");
+
+        if let Some(mtu) = spec.wg_mtu.filter(|&m| m >= 576) {
+            let mss_v4 = mtu - 40;
+            let mss_v6 = mtu - 60;
+            out.push_str("  chain tunnel_mss_in {\n");
+            out.push_str("    type filter hook input priority mangle; policy accept;\n");
+            out.push_str(&format!(
+                "    iifname \"{}\" meta nfproto ipv4 tcp flags syn / syn,rst tcp option maxseg size > {mss_v4} tcp option maxseg size set {mss_v4}\n",
+                spec.wg_iface
+            ));
+            out.push_str(&format!(
+                "    iifname \"{}\" meta nfproto ipv6 tcp flags syn / syn,rst tcp option maxseg size > {mss_v6} tcp option maxseg size set {mss_v6}\n",
+                spec.wg_iface
+            ));
+            out.push_str("  }\n");
+        }
     }
 
     // 3. Output filter chain (Killswitch + DNS leak shield + IPv6 leak lock)
@@ -414,6 +454,13 @@ mod tests {
         assert!(script.contains(
             "iifname \"hadal-wg\" meta nfproto ipv6 tcp flags syn / syn,rst tcp option maxseg size > 1352 tcp option maxseg size set 1352"
         ));
+        assert!(script.contains("chain tunnel_mss_out"));
+        assert!(script.contains("type filter hook postrouting priority mangle; policy accept;"));
+        assert!(script.contains(
+            "oifname \"hadal-wg\" meta nfproto ipv4 tcp flags syn / syn,rst tcp option maxseg size > 1372 tcp option maxseg size set 1372"
+        ));
+        assert!(script.contains("chain tunnel_mss_in"));
+        assert!(script.contains("type filter hook input priority mangle; policy accept;"));
         validate_in_user_netns(&script);
 
         assert!(script.contains(&format!(
@@ -426,6 +473,8 @@ mod tests {
         locked_spec.endpoint_ip = None;
         let locked_script = render_nftables_script_with_cgroups(&locked_spec, &[]);
         assert!(!locked_script.contains("chain forward_mss"));
+        assert!(!locked_script.contains("chain tunnel_mss_out"));
+        assert!(!locked_script.contains("chain tunnel_mss_in"));
         assert!(locked_script.contains(&format!(
             "meta mark 0x{CONTROL_FWMARK:x} meta nfproto ipv4 tcp dport 443 accept"
         )));
@@ -560,6 +609,11 @@ mod tests {
         assert!(script.contains(
             "iifname \"hadal-wg\" meta nfproto ipv6 tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360"
         ));
+        assert!(script.contains("chain tunnel_mss_out"));
+        assert!(script.contains(
+            "oifname \"hadal-wg\" meta nfproto ipv4 tcp flags syn / syn,rst tcp option maxseg size > 1380 tcp option maxseg size set 1380"
+        ));
+        assert!(script.contains("chain tunnel_mss_in"));
         assert!(!script.contains("chain filter_out"));
         validate_in_user_netns(&script);
     }

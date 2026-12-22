@@ -31,7 +31,7 @@ pub fn render_settings_view(
     let state = store.read(cx);
     let is_dark = state.is_dark();
     let matugen = state.settings.matugen;
-    let ks_checked = state.daemon.status.killswitch || state.settings.killswitch;
+    let ks_checked = state.effective_killswitch_checked();
     let ipv6_block = state.settings.ipv6_block;
     let bypass_lan = state.settings.bypass_lan;
     let auto_mtu = state.settings.auto_mtu;

@@ -113,6 +113,7 @@ jobs:
           install -Dm644 contrib/hadal-vpn.desktop "$stage/contrib/hadal-vpn.desktop"
           install -Dm644 contrib/hyprland-hadal.lua "$stage/contrib/hyprland-hadal.lua"
           install -Dm644 crates/hadal-gui/icons/128x128.png "$stage/contrib/hadal-vpn.png"
+          install -Dm644 crates/hadal-gui/icons/hadal-vpn.svg "$stage/contrib/hadal-vpn.svg"
           install -Dm755 scripts/install.sh "$stage/scripts/install.sh"
           install -Dm644 README.md "$stage/README.md"
           install -Dm644 crates/hadal-gui/THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"

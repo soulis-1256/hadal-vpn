@@ -1,6 +1,12 @@
-# Hadal VPN
+<p align="center">
+  <img src="assets/hadal-logo.svg" width="96" height="96" alt="Hadal VPN Logo" />
+</p>
 
-A Linux-native, open-source WireGuard VPN client built for Surfshark accounts around a privileged Rust network daemon (`hadald`), a terminal controller (`hadal-cli`), and a native GPU-accelerated GPUI desktop tray popover (`hadal-gui`) with Material 3 Expressive styling and Dux Shell / Matugen color sync.
+<h1 align="center">Hadal VPN</h1>
+
+<p align="center">
+  A Linux-native, open-source WireGuard VPN client built for Surfshark accounts around a privileged Rust network daemon (<code>hadald</code>), a terminal controller (<code>hadal-cli</code>), and a native GPU-accelerated GPUI desktop tray popover (<code>hadal-gui</code>) with Material 3 Expressive styling and live Dux Shell / Matugen color sync.
+</p>
 
 ![Hadal VPN — Material 3 Expressive GPUI Popover: Locations, Gaming Boost, cgroupv2 Split Tunneling, and Settings](assets/hadal-preview.png)
 
@@ -11,9 +17,9 @@ A Linux-native, open-source WireGuard VPN client built for Surfshark accounts ar
 ## Architecture Overview
 
 - **`hadal-core`**: Surfshark API auth (6-char Quick Pair code + automatic JWT refresh, no password handling), cluster discovery, Gaming Mode DoH/ICMP probing, XDG `.desktop` + `cgroupv2` split-tunnel helpers, and Unix-socket IPC schema.
-- **`hadald`**: Privileged `systemd` daemon running as `root` and listening on `/run/hadald/hadald.sock` (`0660 root:network`). Manages kernel WireGuard (`hadal-wg`), policy routing (`table 51839`), `nftables` killswitch / IPv6 / DNS leak locks, `systemd-resolved` D-Bus DNS-over-TLS, `NETLINK_SOCK_DIAG` socket handoff, and `CONTROL_FWMARK` (`0xca6d`) control-plane probes.
+- **`hadald`**: Privileged `systemd` daemon running as `root` and listening on `/run/hadald/hadald.sock` (`0660 root:network`). Manages kernel WireGuard (`hadal-wg`), policy routing (`table 51839`) with RFC 4821 TCP PLPMTUD (`tcp_mtu_probing`), inner-tunnel PMTU auto-clamping, `nftables` killswitch / IPv6 / DNS leak locks & host/forwarded MSS clamping, `systemd-resolved` D-Bus DNS-over-TLS, `NETLINK_SOCK_DIAG` socket handoff, and `CONTROL_FWMARK` (`0xca6d`) control-plane probes.
 - **`hadal-cli`**: Fast CLI for login, connection management, Gaming Mode scans, `cgroupv2` split tunneling, and diagnostics.
-- **`hadal-gui`**: Compact `396×560` native GPUI tray-resident popover (`StatusNotifierItem` via `gpui-tray`) with Material 3 Expressive styling, Light/Dark & live Dux / Matugen theme sync, direct searchable country/city list, auto-detected Gaming Boost, and optional Hyprland Lua snapping (`contrib/hyprland-hadal.lua`).
+- **`hadal-gui`**: Compact `396×560` native GPUI tray-resident popover (`StatusNotifierItem` via `gpui-tray`) with Material 3 Expressive styling, Light/Dark & live Dux / Matugen theme sync (including dynamic SVG tray icon tinting), direct searchable country/city list, auto-detected Gaming Boost, and optional Hyprland Lua snapping (`contrib/hyprland-hadal.lua`).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md) for deep-dive technical and UI documentation.
 

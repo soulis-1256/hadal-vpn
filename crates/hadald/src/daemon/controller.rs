@@ -334,6 +334,81 @@ impl DaemonController {
             return Err(err);
         }
 
+        // Verify actual end-to-end Path MTU *inside* the active tunnel against the tunnel DNS
+        // servers (catching hidden provider-internal bottlenecks like MTU=1370 behind a 1492 WAN
+        // that would otherwise blackhole post-quantum TLS ClientHellos on DoT TCP:853).
+        if spec.mtu > 1280 {
+            let mut probe_targets: Vec<Ipv4Addr> = Vec::new();
+            for &ip in &dns_ips {
+                if !probe_targets.contains(&ip) {
+                    probe_targets.push(ip);
+                    if probe_targets.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+            if probe_targets.is_empty()
+                && spec.game_only_cidrs.is_empty()
+                && spec.split_mode != SplitMode::OnlyVpn
+            {
+                probe_targets.push(Ipv4Addr::new(1, 1, 1, 1));
+            }
+
+            let mut effective_mtu = spec.mtu;
+            for target_ip in probe_targets {
+                let target_str = target_ip.to_string();
+                if let Some(discovered) = self
+                    .backends
+                    .prober
+                    .discover_pmtu_on_iface(&iface, &target_str, effective_mtu)
+                    .await
+                {
+                    let clamped = discovered.clamp(1280, effective_mtu);
+                    if clamped < effective_mtu {
+                        effective_mtu = clamped;
+                    }
+                }
+            }
+
+            if effective_mtu < spec.mtu {
+                match self.backends.wg.set_mtu(&iface, effective_mtu).await {
+                    Ok(()) => {
+                        guard.status.mtu = Some(effective_mtu);
+                        if let Err(err) = self
+                            .backends
+                            .firewall
+                            .apply_firewall(&guard.firewall_spec(true))
+                        {
+                            warn!(
+                                "Failed to refresh firewall MSS clamp after MTU change ({} -> {}): {err}",
+                                spec.mtu, effective_mtu
+                            );
+                        }
+                        // Reset any DoT/TLS sockets that raced open at the higher initial MTU during
+                        // probing so they immediately reconnect using the clamped tunnel MTU.
+                        if let Some(tun_ip) = new_tunnel_ip {
+                            let closed = self.backends.sock_diag.reset_tunnel_sockets(tun_ip);
+                            if closed > 0 {
+                                info!(
+                                    "Reset {closed} tunnel socket(s) after inner-tunnel MTU clamp ({tun_ip})"
+                                );
+                            }
+                        }
+                        info!(
+                            "Clamped {} MTU from {} to {} after inner-tunnel PMTU probe",
+                            iface, spec.mtu, effective_mtu
+                        );
+                    }
+                    Err(err) => {
+                        warn!(
+                            "Inner-tunnel PMTU probe detected MTU {} (< {}), but updating {} MTU failed: {err}",
+                            effective_mtu, spec.mtu, iface
+                        );
+                    }
+                }
+            }
+        }
+
         guard.status.state = TunnelState::Protected;
         guard.status.boot_locked = false;
         guard.status.cluster_id = spec.cluster_id;
@@ -502,6 +577,10 @@ impl DaemonController {
             .firewall
             .apply_firewall(&guard.firewall_spec(tunnel_active))?;
         self.persist_killswitch_policy(enabled, ipv6_block, bypass_lan);
+        info!(
+            "Updated killswitch policy (enabled={}, ipv6_block={}, bypass_lan={}, state={:?})",
+            enabled, ipv6_block, bypass_lan, guard.status.state
+        );
         Ok(guard.status.clone())
     }
 

@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use crate::backend::StatusEmitter;
 use crate::state::{AppController, DaemonEnvelope};
 use crate::theme::{HadalTheme, apply_palette, dux_palette};
-use crate::tray::sync_tray_status;
+use crate::tray::{sync_tray_status, sync_tray_theme};
 
 /// Persistent scroll handles for every scrollable view, retained across both
 /// route navigation (`Back`) and tray popover hide/reopen cycles.
@@ -111,6 +111,7 @@ pub enum AsyncUiEvent {
         keep_killswitch: bool,
     },
     KillswitchDone {
+        seq: u64,
         prev: AppSettings,
         res: Result<DaemonStatus, String>,
     },
@@ -162,6 +163,29 @@ pub fn apps_for_split_mode(st: &SplitTunnelConfig, mode: SplitMode) -> &[String]
     st.apps_for_mode(mode)
 }
 
+/// Resolve the effective UI state of the Killswitch switch:
+/// - While an optimistic toggle IPC is in flight, display the pending target immediately.
+/// - When the daemon is reachable and active (`Protected`, `Connecting`, or `KillswitchLocked`),
+///   prefer the daemon's live firewall state so toggles and external CLI updates never stick.
+/// - When `Disconnected` or daemon-offline, reflect the saved preference in `settings.killswitch`.
+#[must_use]
+pub fn resolve_killswitch_checked(
+    pending: Option<bool>,
+    daemon_reachable: bool,
+    daemon_state: TunnelState,
+    daemon_killswitch: bool,
+    settings_killswitch: bool,
+) -> bool {
+    if let Some(val) = pending {
+        return val;
+    }
+    if daemon_reachable && daemon_state != TunnelState::Disconnected {
+        daemon_killswitch
+    } else {
+        settings_killswitch
+    }
+}
+
 /// Single source of truth for the entire Hadal GPUI application.
 pub struct HadalStore {
     pub controller: Arc<AppController>,
@@ -202,6 +226,8 @@ pub struct HadalStore {
     // Tunnel operation state
     pub tunnel_busy: bool,
     pub connecting_cluster_id: Option<String>,
+    pub killswitch_pending: Option<(u64, bool)>,
+    killswitch_req_seq: u64,
 
     // Gaming Boost (auto-detect live server on Scan)
     pub gaming_run_mode: GamingRunMode,
@@ -265,6 +291,8 @@ impl HadalStore {
             servers_syncing: false,
             tunnel_busy: false,
             connecting_cluster_id: None,
+            killswitch_pending: None,
+            killswitch_req_seq: 0,
             gaming_run_mode: GamingRunMode::Idle,
             gaming_report: None,
             gaming_error: None,
@@ -437,7 +465,9 @@ impl HadalStore {
             self.palette = None;
         }
         let _ = self.controller.save_local_settings(&self.settings);
-        apply_palette(self.is_dark(), &self.theme(), cx);
+        let theme = self.theme();
+        apply_palette(self.is_dark(), &theme, cx);
+        sync_tray_theme(self.daemon.status.state, &theme, cx);
         cx.notify();
     }
 
@@ -452,7 +482,9 @@ impl HadalStore {
             self.show_toast("Dux palette not found (~/.cache/dms/dms-colors.json)", true, cx);
         }
         let _ = self.controller.save_local_settings(&self.settings);
-        apply_palette(self.is_dark(), &self.theme(), cx);
+        let theme = self.theme();
+        apply_palette(self.is_dark(), &theme, cx);
+        sync_tray_theme(self.daemon.status.state, &theme, cx);
         cx.notify();
     }
 
@@ -466,6 +498,7 @@ impl HadalStore {
         {
             self.palette = Some(next_pal);
             apply_palette(next_pal.0, &next_pal.1, cx);
+            sync_tray_theme(self.daemon.status.state, &next_pal.1, cx);
             changed = true;
         }
 
@@ -746,8 +779,22 @@ impl HadalStore {
         });
     }
 
+    #[must_use]
+    pub fn effective_killswitch_checked(&self) -> bool {
+        resolve_killswitch_checked(
+            self.killswitch_pending.map(|(_, val)| val),
+            self.daemon.reachable,
+            self.daemon.status.state,
+            self.daemon.status.killswitch,
+            self.settings.killswitch,
+        )
+    }
+
     pub fn toggle_killswitch(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let prev = self.settings.clone();
+        self.killswitch_req_seq = self.killswitch_req_seq.wrapping_add(1);
+        let seq = self.killswitch_req_seq;
+        self.killswitch_pending = Some((seq, enabled));
         self.settings.killswitch = enabled;
         cx.notify();
 
@@ -757,7 +804,7 @@ impl HadalStore {
         let tx = self.tx.clone();
         self.tokio.spawn(async move {
             let res = ctrl.set_killswitch(enabled, ipv6, lan).await;
-            let _ = tx.send(AsyncUiEvent::KillswitchDone { prev, res });
+            let _ = tx.send(AsyncUiEvent::KillswitchDone { seq, prev, res });
         });
     }
 
@@ -988,6 +1035,10 @@ impl HadalStore {
                 let route_changed = self.daemon.status.state != prev_state
                     || self.daemon.status.endpoint != prev_endpoint
                     || self.daemon.status.cluster_id != prev_cluster;
+                if self.daemon.status.state != prev_state {
+                    let theme = self.theme();
+                    sync_tray_status(&self.daemon.status, &theme, cx);
+                }
                 if route_changed {
                     self.user_location = None;
                     self.refresh_location();
@@ -1017,7 +1068,9 @@ impl HadalStore {
                 } else {
                     None
                 };
-                apply_palette(self.is_dark(), &self.theme(), cx);
+                let theme = self.theme();
+                apply_palette(self.is_dark(), &theme, cx);
+                sync_tray_theme(self.daemon.status.state, &theme, cx);
                 self.logged_in = Some(logged_in);
                 if logged_in {
                     self.bootstrap_authed_data();
@@ -1105,6 +1158,7 @@ impl HadalStore {
                 self.connecting_cluster_id = None;
                 match res {
                     Ok(status) => {
+                        self.killswitch_pending = None;
                         self.daemon = DaemonEnvelope {
                             reachable: true,
                             status,
@@ -1132,6 +1186,7 @@ impl HadalStore {
                 self.tunnel_busy = false;
                 match res {
                     Ok(status) => {
+                        self.killswitch_pending = None;
                         self.daemon = DaemonEnvelope {
                             reachable: true,
                             status,
@@ -1147,19 +1202,26 @@ impl HadalStore {
                     }
                 }
             }
-            AsyncUiEvent::KillswitchDone { prev, res } => match res {
-                Ok(status) => {
-                    self.daemon = DaemonEnvelope {
-                        reachable: true,
-                        status,
-                        error: None,
-                    };
+            AsyncUiEvent::KillswitchDone { seq, prev, res } => {
+                if seq != self.killswitch_req_seq {
+                    return;
                 }
-                Err(err) => {
-                    self.settings = prev;
-                    self.show_toast(err, true, cx);
+                self.killswitch_pending = None;
+                match res {
+                    Ok(status) => {
+                        self.settings.killswitch = status.killswitch;
+                        self.daemon = DaemonEnvelope {
+                            reachable: true,
+                            status,
+                            error: None,
+                        };
+                    }
+                    Err(err) => {
+                        self.settings = prev;
+                        self.show_toast(err, true, cx);
+                    }
                 }
-            },
+            }
             AsyncUiEvent::SettingsSaved(res) => match res {
                 Ok(saved) => {
                     let mode = saved.split_tunnel.mode;
@@ -1216,7 +1278,8 @@ impl HadalStore {
                 self.start_pair_flow(cx);
             }
             AsyncUiEvent::TraySyncStatus(st) => {
-                sync_tray_status(&st, cx);
+                let theme = self.theme();
+                sync_tray_status(&st, &theme, cx);
                 return;
             }
             AsyncUiEvent::TryInstallDeferredTray => {
@@ -1268,4 +1331,62 @@ pub fn set_auto_connect_enabled(settings: &mut AppSettings, enabled: bool) {
     } else {
         AutoConnectMode::Off
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_killswitch_checked;
+    use hadal_core::TunnelState;
+
+    #[test]
+    fn resolve_killswitch_checked_tracks_optimistic_pending_and_live_daemon_state() {
+        // Optimistic pending toggle overrides stale daemon status while IPC is in flight.
+        assert!(!resolve_killswitch_checked(
+            Some(false),
+            true,
+            TunnelState::Protected,
+            true,
+            false,
+        ));
+        assert!(resolve_killswitch_checked(
+            Some(true),
+            true,
+            TunnelState::Disconnected,
+            false,
+            true,
+        ));
+
+        // While connected/locked with no pending toggle, live daemon state wins over stale settings
+        // (e.g. external `hadal-cli killswitch off` must not stay stuck ON).
+        assert!(!resolve_killswitch_checked(
+            None,
+            true,
+            TunnelState::Protected,
+            false,
+            true,
+        ));
+        assert!(resolve_killswitch_checked(
+            None,
+            true,
+            TunnelState::KillswitchLocked,
+            true,
+            false,
+        ));
+
+        // When disconnected or daemon-offline, reflect saved settings preference.
+        assert!(resolve_killswitch_checked(
+            None,
+            true,
+            TunnelState::Disconnected,
+            false,
+            true,
+        ));
+        assert!(!resolve_killswitch_checked(
+            None,
+            false,
+            TunnelState::Protected,
+            true,
+            false,
+        ));
+    }
 }

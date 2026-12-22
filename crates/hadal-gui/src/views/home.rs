@@ -35,7 +35,7 @@ pub fn render_home_view(
     let is_locked = status.state == TunnelState::KillswitchLocked;
     let matugen = state.settings.matugen;
     let tunnel_busy = state.tunnel_busy;
-    let killswitch = state.settings.killswitch;
+    let killswitch = state.effective_killswitch_checked();
     let selected = state.selected_cluster().cloned();
     let total_clusters = state.clusters.len();
     let filter = state.location_filter;

@@ -44,6 +44,10 @@ pub trait WireGuardBackend: Send + Sync {
 
     fn get_ifindex<'a>(&'a self, iface: &'a str) -> BoxFuture<'a, Result<Option<u32>>>;
 
+    fn set_mtu<'a>(&'a self, _iface: &'a str, _mtu: u16) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn apply_config(&self, cfg: &WgPeerConfig) -> Result<()>;
 
     fn read_telemetry(&self, iface: &str) -> Option<WgTelemetry>;
@@ -80,6 +84,10 @@ impl WireGuardBackend for KernelWireGuard {
 
     fn get_ifindex<'a>(&'a self, iface: &'a str) -> BoxFuture<'a, Result<Option<u32>>> {
         Box::pin(get_ifindex(&self.handle, iface))
+    }
+
+    fn set_mtu<'a>(&'a self, iface: &'a str, mtu: u16) -> BoxFuture<'a, Result<()>> {
+        Box::pin(set_wg_mtu(&self.handle, iface, mtu))
     }
 
     fn apply_config(&self, cfg: &WgPeerConfig) -> Result<()> {
@@ -187,6 +195,28 @@ pub async fn ensure_wg_interface(
         })?;
 
     Ok(ifindex)
+}
+
+pub async fn set_wg_mtu(handle: &Handle, iface: &str, mtu: u16) -> Result<()> {
+    let ifindex = get_ifindex(handle, iface).await?.ok_or_else(|| {
+        HadalError::WireGuard(format!(
+            "Cannot update MTU: interface {iface} does not exist"
+        ))
+    })?;
+    handle
+        .link()
+        .set(
+            LinkMessageBuilder::<LinkWireguard>::new(iface)
+                .index(ifindex)
+                .mtu(mtu as u32)
+                .build(),
+        )
+        .execute()
+        .await
+        .map_err(|e| {
+            HadalError::WireGuard(format!("Failed to set MTU {mtu} on {iface}: {e}"))
+        })?;
+    Ok(())
 }
 
 pub async fn delete_wg_interface(handle: &Handle, iface: &str) -> Result<()> {

@@ -192,6 +192,7 @@ pub fn format_install_info() -> &'static str {
      \x20 sudo install -Dm644 contrib/hadald.service /etc/systemd/system/hadald.service\n\
      \x20 sudo install -Dm644 contrib/hadal-vpn.desktop /usr/local/share/applications/hadal-vpn.desktop\n\
      \x20 sudo install -Dm644 crates/hadal-gui/icons/128x128.png /usr/local/share/icons/hicolor/128x128/apps/hadal-vpn.png\n\
+     \x20 sudo install -Dm644 crates/hadal-gui/icons/hadal-vpn.svg /usr/local/share/icons/hicolor/scalable/apps/hadal-vpn.svg\n\
      \x20 install -Dm644 contrib/hadal-gui.service ~/.config/systemd/user/hadal-gui.service\n\
      \x20 sudo groupadd -f network && sudo usermod -aG network \"$USER\"\n\
      \x20 sudo systemctl daemon-reload && sudo systemctl enable --now hadald\n\

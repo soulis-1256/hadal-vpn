@@ -24,8 +24,9 @@ pub use config::{
 pub use error::{Result, HadalError};
 pub use gaming::{
     build_endpoint_candidate, builtin_games, cidrs_from_ipv4s, detect_and_scan_gaming_with_deps,
-    discover_doh_ipv4s, discover_doh_ipv4s_with, discover_doh_ipv4s_with_http,
-    discover_doh_pool_ipv4s_with, discover_doh_pool_ipv4s_with_http, discover_wan_pmtu,
+    df_ping_on_iface, discover_doh_ipv4s, discover_doh_ipv4s_with, discover_doh_ipv4s_with_http,
+    discover_doh_pool_ipv4s_with, discover_doh_pool_ipv4s_with_http,
+    discover_tunnel_pmtu_on_iface, discover_tunnel_pmtu_with, discover_wan_pmtu,
     discover_wan_pmtu_with_mark, discover_wan_pmtu_with_prober, estimate_fiber_rtt_ms,
     finalize_gaming_candidates, find_game_profile, find_game_region, find_nearest_game_region,
     infer_user_coords, is_special_cluster, is_virtual_cluster, measure_icmp_stats,

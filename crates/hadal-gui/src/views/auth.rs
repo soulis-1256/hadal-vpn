@@ -43,7 +43,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(hadal_mark(22.0, theme.accent))
+                .child(hadal_mark(26.0, theme.accent))
                 .child(
                     div()
                         .font_family(FONT_DISPLAY)

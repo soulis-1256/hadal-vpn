@@ -303,10 +303,10 @@ impl HadalAppView {
         };
 
         let left_slot: AnyElement = if route == Route::Home {
-            let mark_color = if is_protected {
-                theme.ok
-            } else if is_locked {
+            let mark_color = if is_locked {
                 theme.danger
+            } else if is_protected && !state.settings.matugen {
+                theme.ok
             } else {
                 theme.accent
             };
@@ -317,7 +317,7 @@ impl HadalAppView {
                 .flex_row()
                 .items_center()
                 .gap(px(9.0))
-                .child(hadal_mark(22.0, mark_color))
+                .child(hadal_mark(28.0, mark_color))
                 .child(
                     div()
                         .flex()
@@ -519,7 +519,7 @@ impl Render for HadalAppView {
                 .items_center()
                 .justify_center()
                 .gap(px(12.0))
-                .child(hadal_mark(36.0, theme.accent))
+                .child(hadal_mark(48.0, theme.accent))
                 .child(
                     div()
                         .font_family(FONT_DISPLAY)

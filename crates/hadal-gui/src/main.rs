@@ -174,9 +174,14 @@ fn main() -> ExitCode {
 
         let store_tray = store.clone();
         let try_install_tray = move |cx: &mut App| -> bool {
-            let init_state = store_tray.read(cx).daemon.status.state;
+            let (init_state, init_theme) = {
+                let s = store_tray.read(cx);
+                (s.daemon.status.state, s.theme())
+            };
             let st_menu = store_tray.clone();
-            install_tray(init_state, cx, move |cx| build_tray_menu(&st_menu, cx))
+            install_tray(init_state, &init_theme, cx, move |cx| {
+                build_tray_menu(&st_menu, cx)
+            })
         };
 
         let tray_ok = try_install_tray(cx);

@@ -20,9 +20,9 @@ use hadal_gui_lib::notifications::{
     format_connected_notification, ConnectionNotifier, NotificationTransport,
 };
 use hadal_gui_lib::state::{AppController, AppServices, DaemonEnvelope};
+use hadal_gui_lib::theme::HadalTheme;
 use hadal_gui_lib::tray::{
-    badge_dot_rgb, format_tray_label, handle_tray_menu_action, render_tray_badge, BADGE_BODY_RGB,
-    BADGE_MARK_RGB,
+    format_tray_label, handle_tray_menu_action, render_tray_squid_svg, tray_icon_style,
 };
 
 type ConnectPrepareCall = (String, bool, Option<u16>, Option<String>, Option<u16>);
@@ -788,11 +788,19 @@ async fn settings_sync_split_tunnel_gaming_polling_and_tray_actions() {
 }
 
 #[test]
-fn tray_badge_palette_and_label_formatting_match_abyssal_precision() {
-    assert_eq!(badge_dot_rgb(TunnelState::Protected), (16, 209, 144));
-    assert_eq!(badge_dot_rgb(TunnelState::Connecting), (34, 211, 238));
-    assert_eq!(badge_dot_rgb(TunnelState::KillswitchLocked), (244, 63, 94));
-    assert_eq!(badge_dot_rgb(TunnelState::Disconnected), (100, 116, 139));
+fn tray_squid_svg_styles_and_label_formatting_cover_all_tunnel_states() {
+    let dark = HadalTheme::dark();
+    let protected = tray_icon_style(TunnelState::Protected, &dark);
+    let connecting = tray_icon_style(TunnelState::Connecting, &dark);
+    let locked = tray_icon_style(TunnelState::KillswitchLocked, &dark);
+    let disconnected = tray_icon_style(TunnelState::Disconnected, &dark);
+
+    assert_eq!(protected.opacity_pct, 100);
+    assert_eq!(connecting.color_rgb, protected.color_rgb);
+    assert_eq!(connecting.opacity_pct, 72);
+    assert_eq!(locked.opacity_pct, 100);
+    assert_ne!(locked.color_rgb, protected.color_rgb);
+    assert_eq!(disconnected.opacity_pct, 40);
 
     for state in [
         TunnelState::Protected,
@@ -800,22 +808,10 @@ fn tray_badge_palette_and_label_formatting_match_abyssal_precision() {
         TunnelState::KillswitchLocked,
         TunnelState::Disconnected,
     ] {
-        let img = render_tray_badge(state);
-        assert_eq!(img.width(), 64);
-        assert_eq!(img.height(), 64);
-        let rgba = img.rgba();
-        // Top-left corner (0,0) outside squircle must stay transparent
-        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
-
-        let has_rgb = |target: (u8, u8, u8)| {
-            rgba.as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[3] == 255 && (p[0], p[1], p[2]) == target)
-        };
-        assert!(has_rgb(BADGE_BODY_RGB));
-        assert!(has_rgb(BADGE_MARK_RGB));
-        assert!(has_rgb(badge_dot_rgb(state)));
+        let svg = render_tray_squid_svg(state, &dark);
+        assert!(svg.contains(r#"viewBox="0 0 32 32""#));
+        assert!(svg.contains(r#"fill-rule="evenodd""#));
+        assert!(svg.contains(r#"matrix(-1 0 0 1 32 0)"#));
     }
 
     assert_eq!(

@@ -22,7 +22,7 @@ mod wg_net;
 
 const TEST_NAME: &str = "netns_leak_and_split_tunnel_e2e";
 const HARNESS_PASS_BANNER: &str =
-    "ALL 7 REAL-KERNEL NETNS LEAK, SPLIT-TUNNEL & CONNECTED-PROBE TESTS PASSED WITH 0 LEAKS!";
+    "ALL 8 REAL-KERNEL NETNS LEAK, SPLIT-TUNNEL, PMTU & CONNECTED-PROBE TESTS PASSED WITH 0 LEAKS!";
 
 #[derive(Parser)]
 struct PeerArgs {

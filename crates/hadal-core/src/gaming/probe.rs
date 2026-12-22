@@ -233,6 +233,84 @@ pub fn discover_wan_pmtu_with_prober(
     best_payload + 28
 }
 
+/// Send a single IPv4 Don't-Fragment ICMP echo bound to a specific network interface (e.g. `hadal-wg`).
+pub fn df_ping_on_iface(iface: &str, target: &str, payload: u16, fwmark: Option<u32>) -> bool {
+    let mut cmd = Command::new("ping");
+    let payload_str = payload.to_string();
+    cmd.args(["-4", "-n", "-M", "do", "-c", "1", "-W", "1", "-I", iface]);
+    if let Some(mark) = fwmark {
+        cmd.args(["-m", &mark.to_string()]);
+    }
+    cmd.args(["-s", &payload_str, target])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Discover the true end-to-end Path MTU *inside* an active WireGuard tunnel (`<= max_mtu`).
+///
+/// Catches hidden provider-internal bottlenecks (e.g. an exit-node backbone hop at MTU 1370 when
+/// WAN PMTU derived 1412) that otherwise silently blackhole oversized post-quantum TLS ClientHellos
+/// (such as `systemd-resolved` DNS-over-TLS on TCP:853) when server-side NAT breaks ICMP Frag-Needed.
+pub fn discover_tunnel_pmtu_on_iface(iface: &str, target: &str, max_mtu: u16) -> Option<u16> {
+    discover_tunnel_pmtu_with(max_mtu, |payload| {
+        df_ping_on_iface(iface, target, payload, None)
+    })
+}
+
+/// Deterministic inner-tunnel PMTU search over a caller-supplied DF probe closure.
+///
+/// - Healthy paths return `Some(max_mtu)` in a single probe.
+/// - Unreachable/ICMP-blocked targets return `None` without falsely shrinking MTU.
+/// - Cold WireGuard handshakes or single-packet loss are filtered by re-verifying `max_mtu`
+///   once small-packet reachability (`1280` MTU) confirms the tunnel is alive.
+pub fn discover_tunnel_pmtu_with<F>(max_mtu: u16, mut df_probe: F) -> Option<u16>
+where
+    F: FnMut(u16) -> bool,
+{
+    const MIN_TUNNEL_MTU: u16 = 1280;
+    const IPV4_ICMP_HDR: u16 = 28;
+    const MIN_PAYLOAD: u16 = MIN_TUNNEL_MTU - IPV4_ICMP_HDR; // 1252
+    const SEARCH_GRANULARITY: u16 = 7;
+
+    if max_mtu <= MIN_TUNNEL_MTU {
+        return df_probe(MIN_PAYLOAD).then_some(MIN_TUNNEL_MTU);
+    }
+
+    let max_payload = max_mtu - IPV4_ICMP_HDR;
+
+    // Fast path: full configured MTU works on the first probe.
+    if df_probe(max_payload) {
+        return Some(max_mtu);
+    }
+
+    // Distinguish an MTU bottleneck from an unreachable or ICMP-blocking target.
+    if !df_probe(MIN_PAYLOAD) {
+        return None;
+    }
+
+    // Tunnel is confirmed alive now; re-test max_payload once to rule out a cold-handshake drop.
+    if df_probe(max_payload) {
+        return Some(max_mtu);
+    }
+
+    let mut lo = MIN_PAYLOAD + 1;
+    let mut hi = max_payload - 1;
+    let mut best = MIN_PAYLOAD;
+
+    while lo <= hi && hi.saturating_sub(lo) >= SEARCH_GRANULARITY {
+        let mid = lo + (hi - lo) / 2;
+        if df_probe(mid) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid.saturating_sub(1);
+        }
+    }
+
+    Some(best + IPV4_ICMP_HDR)
+}
+
 pub fn resolve_game_cidrs(host: &str) -> Vec<String> {
     resolve_game_cidrs_with_prober(host, &SystemNetworkProber)
 }

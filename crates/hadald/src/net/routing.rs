@@ -364,6 +364,7 @@ pub async fn configure_routing(
     // Clean any prior hadald routing rules/routes only after plan validation succeeds
     teardown_routing(handle).await?;
     ensure_src_valid_mark();
+    ensure_tcp_mtu_probing();
 
     for (addr, prefix_len) in plan.routes {
         let route = RouteMessageBuilder::<Ipv4Addr>::new()
@@ -472,6 +473,17 @@ fn ensure_src_valid_mark() {
     // Allow incoming WireGuard & split-tunnel return packets marked in prerouting to pass strict rp_filter=1
     const PATH: &str = "/proc/sys/net/ipv4/conf/all/src_valid_mark";
     if std::fs::read_to_string(PATH).ok().as_deref().map(str::trim) != Some("1") {
+        let _ = std::fs::write(PATH, b"1\n");
+    }
+}
+
+fn ensure_tcp_mtu_probing() {
+    // Enable RFC 4821 TCP PLPMTUD blackhole recovery (value 1) unless already enabled (1 or 2).
+    // Recovers TCP/DoT flows automatically if an exit-node hop drops >MTU packets and server-side
+    // NAT breaks ICMP Fragmentation-Needed matching.
+    const PATH: &str = "/proc/sys/net/ipv4/tcp_mtu_probing";
+    let cur = std::fs::read_to_string(PATH).ok();
+    if !matches!(cur.as_deref().map(str::trim), Some("1" | "2")) {
         let _ = std::fs::write(PATH, b"1\n");
     }
 }

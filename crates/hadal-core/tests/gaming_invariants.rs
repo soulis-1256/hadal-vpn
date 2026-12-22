@@ -3,9 +3,10 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 
 use hadal_core::gaming::{
-    discover_doh_ipv4s_with, discover_doh_pool_ipv4s_with, discover_wan_pmtu_with_prober,
-    parse_doh_ipv4_response, pick_fastest_ipv4_with_prober, prepare_connect_target_with,
-    probe_gaming_candidates_with, scan_gaming_with_deps, strip_host_port,
+    discover_doh_ipv4s_with, discover_doh_pool_ipv4s_with, discover_tunnel_pmtu_with,
+    discover_wan_pmtu_with_prober, parse_doh_ipv4_response, pick_fastest_ipv4_with_prober,
+    prepare_connect_target_with, probe_gaming_candidates_with, scan_gaming_with_deps,
+    strip_host_port,
 };
 use hadal_core::{
     BoxFuture, Cluster, Coordinates, DaemonClient, DaemonRequest, DaemonResponse, DaemonStatus,
@@ -766,4 +767,56 @@ async fn gaming_scan_pins_single_fastest_target_ip_across_baseline_and_verify() 
     assert!((base.avg_ms - 44.5).abs() < 0.01);
     let ips = seen_verify_ips.lock().unwrap().clone();
     assert_eq!(ips, vec!["3.66.90.162", "3.66.90.162"]);
+}
+
+#[test]
+fn discover_tunnel_pmtu_handles_healthy_bottlenecked_unreachable_and_handshake_race() {
+    // 1. Healthy tunnel: passes on the very first probe at full configured MTU.
+    let mut healthy_calls = Vec::new();
+    let healthy = discover_tunnel_pmtu_with(1412, |payload| {
+        healthy_calls.push(payload);
+        payload <= 1384
+    });
+    assert_eq!(healthy, Some(1412));
+    assert_eq!(healthy_calls, vec![1384]);
+
+    // 2. Hidden provider-internal bottleneck (e.g. MTU 1370 behind 1492 PPPoE / 1412 WG):
+    // must converge <= 1370 and within search granularity (7 bytes).
+    let mut bottle_calls = Vec::new();
+    let bottlenecked = discover_tunnel_pmtu_with(1412, |payload| {
+        bottle_calls.push(payload);
+        payload + 28 <= 1370
+    });
+    let clamped = bottlenecked.expect("bottlenecked tunnel must discover safe MTU");
+    assert!(
+        (1363..=1370).contains(&clamped),
+        "expected discovered MTU within [1363, 1370], got {clamped} (calls={bottle_calls:?})"
+    );
+
+    // 3. Severe bottleneck down to minimum 1280 MTU.
+    let min_only = discover_tunnel_pmtu_with(1420, |payload| payload + 28 <= 1280);
+    assert_eq!(min_only, Some(1280));
+
+    // 4. Unreachable / ICMP-blocking target: returns None without falsely shrinking MTU.
+    let mut blocked_calls = Vec::new();
+    let blocked = discover_tunnel_pmtu_with(1412, |payload| {
+        blocked_calls.push(payload);
+        false
+    });
+    assert_eq!(blocked, None);
+    assert_eq!(blocked_calls, vec![1384, 1252]);
+
+    // 5. Cold WireGuard handshake / single-packet drop: first 1384 probe drops, 1252 passes,
+    // re-check at 1384 passes -> keeps full 1412 MTU.
+    let mut race_calls = Vec::new();
+    let race = discover_tunnel_pmtu_with(1412, |payload| {
+        race_calls.push(payload);
+        race_calls.len() > 1 && payload <= 1384
+    });
+    assert_eq!(race, Some(1412));
+    assert_eq!(race_calls, vec![1384, 1252, 1384]);
+
+    // 6. Configured MTU already at minimum 1280.
+    assert_eq!(discover_tunnel_pmtu_with(1280, |_| true), Some(1280));
+    assert_eq!(discover_tunnel_pmtu_with(1280, |_| false), None);
 }

@@ -43,8 +43,8 @@ pub fn normalize_flag_code(raw: Option<&str>) -> Option<String> {
     })
 }
 
-/// Asset source supplying embedded Lucide 24×24 stroke icons, the canonical Hadal orbital
-/// crescent mark, and all 266 full-color 3×2 country flag SVGs.
+/// Asset source supplying embedded Lucide 24×24 stroke icons, the canonical Hadal squid
+/// brand mark, and all 266 full-color 3×2 country flag SVGs.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HadalAssets;
 
@@ -83,8 +83,19 @@ impl AssetSource for HadalAssets {
     }
 }
 
-/// Canonical Hadal orbital crescent + depth-core mark (tinted by `text_color`).
-const HADAL_MARK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M18.5 14.2A7.2 7.2 0 1 1 14.2 5.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="11.6" cy="11.6" r="2.6" fill="currentColor"/></svg>"#;
+/// Inner `<path>`/`<g>` geometry for the 32×32 Hadal squid emblem (shared by the in-app
+/// `icons/hadal-mark.svg` asset and the dynamic Matugen-synced system tray icon).
+pub const HADAL_SQUID_PATHS: &str = concat!(
+    r#"<path fill-rule="evenodd" d="M16.05 1L5 11.5L8.5 14.5L11 11L8 19Q8 20 9.500 20.500H16.05ZM10.200 15Q14.200 15.500 15 19.500Q10.400 20 10.200 15Z"/>"#,
+    r#"<path d="M16.05 19H10C9.500 23 7 23 4.500 24C2 25.500 1.500 28 2.500 30.500C3.500 27.500 6 27.500 8.500 26.500Q10 26 11 24.500C11 27 7.500 27.500 9 31.500C10 29 14 28 14 23.500H14.500V28L16.05 31.500Z"/>"#,
+    r#"<g transform="matrix(-1 0 0 1 32 0)">"#,
+    r#"<path fill-rule="evenodd" d="M16.05 1L5 11.5L8.5 14.5L11 11L8 19Q8 20 9.500 20.500H16.05ZM10.200 15Q14.200 15.500 15 19.500Q10.400 20 10.200 15Z"/>"#,
+    r#"<path d="M16.05 19H10C9.500 23 7 23 4.500 24C2 25.500 1.500 28 2.500 30.500C3.500 27.500 6 27.500 8.500 26.500Q10 26 11 24.500C11 27 7.500 27.500 9 31.500C10 29 14 28 14 23.500H14.500V28L16.05 31.500Z"/>"#,
+    r#"</g>"#,
+);
+
+/// Canonical Hadal squid mark (tinted cleanly via GPUI `svg().text_color(...)`).
+const HADAL_MARK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="currentColor"><path fill-rule="evenodd" d="M16.05 1L5 11.5L8.5 14.5L11 11L8 19Q8 20 9.500 20.500H16.05ZM10.200 15Q14.200 15.500 15 19.500Q10.400 20 10.200 15Z"/><path d="M16.05 19H10C9.500 23 7 23 4.500 24C2 25.500 1.500 28 2.500 30.500C3.500 27.500 6 27.500 8.500 26.500Q10 26 11 24.500C11 27 7.500 27.500 9 31.500C10 29 14 28 14 23.500H14.500V28L16.05 31.500Z"/><g transform="matrix(-1 0 0 1 32 0)"><path fill-rule="evenodd" d="M16.05 1L5 11.5L8.5 14.5L11 11L8 19Q8 20 9.500 20.500H16.05ZM10.200 15Q14.200 15.500 15 19.500Q10.400 20 10.200 15Z"/><path d="M16.05 19H10C9.500 23 7 23 4.500 24C2 25.500 1.500 28 2.500 30.500C3.500 27.500 6 27.500 8.500 26.500Q10 26 11 24.500C11 27 7.500 27.500 9 31.500C10 29 14 28 14 23.500H14.500V28L16.05 31.500Z"/></g></svg>"#;
 
 const ICON_NAMES: &[&str] = &[
     "check",

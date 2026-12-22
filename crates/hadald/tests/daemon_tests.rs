@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -66,9 +67,11 @@ struct RecordingWg {
     ifindex: StdMutex<Option<u32>>,
     telemetry: StdMutex<Option<WgTelemetry>>,
     ensured: StdMutex<Vec<(String, String, u16)>>,
+    mtu_updates: StdMutex<Vec<(String, u16)>>,
     applied_configs: StdMutex<Vec<WgPeerConfig>>,
     deleted: StdMutex<Vec<String>>,
     fail_ensure: AtomicBool,
+    fail_set_mtu: AtomicBool,
     fail_apply: AtomicBool,
     fail_probe_apply_for_ip: StdMutex<Option<Ipv4Addr>>,
 }
@@ -123,6 +126,21 @@ impl WireGuardBackend for RecordingWg {
 
     fn get_ifindex<'a>(&'a self, _iface: &'a str) -> BoxFuture<'a, Result<Option<u32>>> {
         Box::pin(async { Ok(*self.ifindex.lock().unwrap()) })
+    }
+
+    fn set_mtu<'a>(&'a self, iface: &'a str, mtu: u16) -> BoxFuture<'a, Result<()>> {
+        let iface = iface.to_string();
+        Box::pin(async move {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("wg.set_mtu:{iface}:{mtu}"));
+            if self.fail_set_mtu.load(Ordering::SeqCst) {
+                return Err(HadalError::WireGuard("set_mtu failed".into()));
+            }
+            self.mtu_updates.lock().unwrap().push((iface, mtu));
+            Ok(())
+        })
     }
 
     fn apply_config(&self, cfg: &WgPeerConfig) -> Result<()> {
@@ -399,6 +417,8 @@ impl ControlBackend for RecordingControl {
 #[derive(Default)]
 struct ControlledProber {
     calls: StdMutex<Vec<ProbeCall>>,
+    pmtu_calls: StdMutex<Vec<(String, String, u16)>>,
+    pmtu_by_target: StdMutex<HashMap<String, Option<u16>>>,
     fail_on_calls: StdMutex<Vec<usize>>,
     wait_on_call_num: StdMutex<Option<usize>>,
     started: Arc<Notify>,
@@ -406,6 +426,26 @@ struct ControlledProber {
 }
 
 impl TunnelProber for ControlledProber {
+    fn discover_pmtu_on_iface<'a>(
+        &'a self,
+        iface: &'a str,
+        target_ip: &'a str,
+        max_mtu: u16,
+    ) -> BoxFuture<'a, Option<u16>> {
+        let iface = iface.to_string();
+        let target = target_ip.to_string();
+        Box::pin(async move {
+            self.pmtu_calls
+                .lock()
+                .unwrap()
+                .push((iface, target.clone(), max_mtu));
+            match self.pmtu_by_target.lock().unwrap().get(&target).copied() {
+                Some(override_res) => override_res,
+                None => Some(max_mtu),
+            }
+        })
+    }
+
     fn measure_icmp_on_iface<'a>(
         &'a self,
         iface: &'a str,
@@ -1624,4 +1664,94 @@ async fn dns_manager_covers_resolved_dot_retries_and_resolv_conf_fallback() {
     mgr_fallback.revert_dns(Some(12)).await.unwrap();
     assert_eq!(std::fs::read_to_string(&resolv_path).unwrap(), orig);
     assert!(!tmp.path().join("resolv.conf.backup").exists());
+}
+
+#[tokio::test]
+async fn connect_clamps_inner_tunnel_pmtu_updates_firewall_and_resets_sockets() {
+    // 1. Hidden provider bottleneck (MTU 1370 behind 1412 WG) clamps link MTU, refreshes firewall
+    //    MSS clamp to 1370, updates reported status.mtu, and resets raced tunnel sockets.
+    let h = Harness::new();
+    h.prober
+        .pmtu_by_target
+        .lock()
+        .unwrap()
+        .insert("1.1.1.1".into(), Some(1370));
+    let ctrl = h.controller();
+
+    let st = ctrl.connect(sample_spec(true)).await.unwrap();
+    assert_eq!(st.state, TunnelState::Protected);
+    assert_eq!(st.mtu, Some(1370));
+    assert_eq!(
+        h.wg.mtu_updates.lock().unwrap().as_slice(),
+        &[("hadal-wg".to_string(), 1370)]
+    );
+    let fw_mtus: Vec<(bool, Option<u16>)> = h
+        .fw
+        .applied
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| (s.tunnel_active, s.wg_mtu))
+        .collect();
+    assert_eq!(
+        fw_mtus,
+        vec![(false, Some(1412)), (true, Some(1412)), (true, Some(1370))]
+    );
+    assert_eq!(
+        h.sock_diag.tunnel_resets.lock().unwrap().as_slice(),
+        &[Ipv4Addr::new(10, 14, 0, 2)]
+    );
+
+    // 2. Asymmetric multi-DNS paths clamp to the lowest discovered PMTU across probed DNS targets.
+    let h_ecmp = Harness::new();
+    {
+        let mut map = h_ecmp.prober.pmtu_by_target.lock().unwrap();
+        map.insert("1.1.1.1".into(), Some(1412));
+        map.insert("1.0.0.1".into(), Some(1366));
+    }
+    let ctrl_ecmp = h_ecmp.controller();
+    let mut ecmp_spec = sample_spec(true);
+    ecmp_spec.dns = vec!["1.1.1.1".into(), "1.0.0.1".into(), "1.1.1.1".into()];
+    let st_ecmp = ctrl_ecmp.connect(ecmp_spec).await.unwrap();
+    assert_eq!(st_ecmp.mtu, Some(1366));
+    assert_eq!(
+        h_ecmp.prober.pmtu_calls.lock().unwrap().as_slice(),
+        &[
+            ("hadal-wg".to_string(), "1.1.1.1".to_string(), 1412),
+            ("hadal-wg".to_string(), "1.0.0.1".to_string(), 1412),
+        ]
+    );
+    assert_eq!(
+        h_ecmp.wg.mtu_updates.lock().unwrap().as_slice(),
+        &[("hadal-wg".to_string(), 1366)]
+    );
+
+    // 3. Unreachable / ICMP-blocked target (None) preserves configured MTU without clamping.
+    let h_blocked = Harness::new();
+    h_blocked
+        .prober
+        .pmtu_by_target
+        .lock()
+        .unwrap()
+        .insert("1.1.1.1".into(), None);
+    let ctrl_blocked = h_blocked.controller();
+    let st_blocked = ctrl_blocked.connect(sample_spec(true)).await.unwrap();
+    assert_eq!(st_blocked.mtu, Some(1412));
+    assert!(h_blocked.wg.mtu_updates.lock().unwrap().is_empty());
+    assert!(h_blocked.sock_diag.tunnel_resets.lock().unwrap().is_empty());
+
+    // 4. Netlink set_mtu failure degrades gracefully without reporting a false clamped MTU.
+    let h_fail = Harness::new();
+    h_fail
+        .prober
+        .pmtu_by_target
+        .lock()
+        .unwrap()
+        .insert("1.1.1.1".into(), Some(1370));
+    h_fail.wg.fail_set_mtu.store(true, Ordering::SeqCst);
+    let ctrl_fail = h_fail.controller();
+    let st_fail = ctrl_fail.connect(sample_spec(true)).await.unwrap();
+    assert_eq!(st_fail.state, TunnelState::Protected);
+    assert_eq!(st_fail.mtu, Some(1412));
+    assert!(h_fail.sock_diag.tunnel_resets.lock().unwrap().is_empty());
 }

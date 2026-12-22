@@ -6,7 +6,7 @@ use gpui::{
 use crate::store::HadalStore;
 use crate::theme::{FONT_DISPLAY, FONT_MONO, HadalTheme};
 use crate::views::motion::SmoothScroll;
-use crate::views::{pill_btn, settings_section, settings_segment};
+use crate::views::{hadal_mark, pill_btn, settings_section, settings_segment};
 
 const GPL_V3_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
 
@@ -29,11 +29,19 @@ pub fn render_about_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &Ap
                     .justify_between()
                     .child(
                         div()
-                            .font_family(FONT_DISPLAY)
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.ink)
-                            .child(format!("Hadal VPN v{}", env!("CARGO_PKG_VERSION"))),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(9.0))
+                            .child(hadal_mark(28.0, theme.accent))
+                            .child(
+                                div()
+                                    .font_family(FONT_DISPLAY)
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.ink)
+                                    .child(format!("Hadal VPN v{}", env!("CARGO_PKG_VERSION"))),
+                            ),
                     )
                     .child(
                         div()

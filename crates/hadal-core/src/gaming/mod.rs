@@ -12,8 +12,9 @@ pub use doh::{
     standard_doh_urls, ReqwestDohTransport, MAX_PROBED_IPS_PER_CLUSTER,
 };
 pub use probe::{
-    discover_wan_pmtu, discover_wan_pmtu_with_mark, discover_wan_pmtu_with_prober,
-    measure_icmp_stats, measure_icmp_stats_on_iface, measure_icmp_stats_on_iface_with_mark,
+    df_ping_on_iface, discover_tunnel_pmtu_on_iface, discover_tunnel_pmtu_with, discover_wan_pmtu,
+    discover_wan_pmtu_with_mark, discover_wan_pmtu_with_prober, measure_icmp_stats,
+    measure_icmp_stats_on_iface, measure_icmp_stats_on_iface_with_mark,
     measure_icmp_stats_with_mark, parse_ping_output, pick_fastest_ipv4_with_mark,
     pick_fastest_ipv4_with_prober, probe_gaming_candidates, probe_gaming_candidates_with,
     probe_gaming_candidates_with_coords, resolve_game_cidrs, resolve_game_cidrs_with_prober,

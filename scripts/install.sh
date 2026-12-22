@@ -8,6 +8,7 @@ SYSTEMD_SYSTEM_DIR="/etc/systemd/system"
 USER_SYSTEMD_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 DESKTOP_DIR="$PREFIX/share/applications"
 ICON_DIR="$PREFIX/share/icons/hicolor/128x128/apps"
+SCALABLE_ICON_DIR="$PREFIX/share/icons/hicolor/scalable/apps"
 
 UI_ONLY=0
 NO_BUILD=0
@@ -120,6 +121,11 @@ install_from_dir() {
     sudo install -Dm644 "$root/crates/hadal-gui/icons/128x128.png" "$ICON_DIR/hadal-vpn.png"
   elif [[ -f "$root/contrib/hadal-vpn.png" ]]; then
     sudo install -Dm644 "$root/contrib/hadal-vpn.png" "$ICON_DIR/hadal-vpn.png"
+  fi
+  if [[ -f "$root/crates/hadal-gui/icons/hadal-vpn.svg" ]]; then
+    sudo install -Dm644 "$root/crates/hadal-gui/icons/hadal-vpn.svg" "$SCALABLE_ICON_DIR/hadal-vpn.svg"
+  elif [[ -f "$root/contrib/hadal-vpn.svg" ]]; then
+    sudo install -Dm644 "$root/contrib/hadal-vpn.svg" "$SCALABLE_ICON_DIR/hadal-vpn.svg"
   fi
 
   if [[ "$UI_ONLY" -eq 0 ]]; then

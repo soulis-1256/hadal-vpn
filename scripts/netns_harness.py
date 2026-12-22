@@ -41,9 +41,9 @@ def generate_wg_keypair():
     return base64.b64encode(priv_raw).decode(), base64.b64encode(pub_raw).decode()
 
 
-def ipc_call(sock_path: str, req: dict) -> dict:
+def ipc_call(sock_path: str, req: dict, timeout: float = 20.0) -> dict:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(10.0)
+    s.settimeout(timeout)
     s.connect(sock_path)
     s.sendall((json.dumps(req) + "\n").encode())
     buf = b""
@@ -178,10 +178,18 @@ subprocess.run(
     check=True,
 )
 
-# Echo HTTP server on 198.51.100.1:8080 returning client source IP!
+# Echo HTTP server on 198.51.100.1:8080 returning client source IP (and echoing large POST payloads)!
 class EchoHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = f"SRC={{self.client_address[0]}}".encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        clen = int(self.headers.get("Content-Length", "0"))
+        data = self.rfile.read(clen)
+        body = f"SRC={{self.client_address[0]}}:LEN={{len(data)}}".encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -377,7 +385,7 @@ while not Path({json.dumps(str(cli_done))}).exists():
             )
 
         # TEST 1: Connect via real hadald + verify traffic routes through VPN with 0 non-WG leaks
-        print("[1/7] Connecting hadald with killswitch + IPv6 block + cgroupv2 bypass...")
+        print("[1/8] Connecting hadald with killswitch + IPv6 block + cgroupv2 bypass...")
         connect_req = {
             "op": "connect",
             "data": {
@@ -420,10 +428,22 @@ while not Path({json.dumps(str(cli_done))}).exists():
         st = ipc_call(sock_path, {"op": "status"})["data"]
         assert st["rx_bytes"] > 0 and st["tx_bytes"] > 0, f"Expected WG telemetry > 0: {st}"
         assert st["last_handshake_epoch"] is not None, "Expected completed WireGuard handshake"
-        print(f"      PASS: Handshake verified (rx={st['rx_bytes']}B, tx={st['tx_bytes']}B)")
+        tcp_probing = subprocess.run(
+            ["nsenter", "-t", str(cli_proc.pid), "-n", "cat", "/proc/sys/net/ipv4/tcp_mtu_probing"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert tcp_probing in ("1", "2"), f"Expected tcp_mtu_probing enabled, got: {tcp_probing!r}"
+        nft_init = subprocess.run(
+            ["nsenter", "-t", str(cli_proc.pid), "-n", "nft", "list", "ruleset"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        assert "chain tunnel_mss_out" in nft_init and "chain tunnel_mss_in" in nft_init, (
+            f"Expected host-originated MSS clamp chains in nft ruleset:\n{nft_init}"
+        )
+        print(f"      PASS: Handshake verified (rx={st['rx_bytes']}B, tx={st['tx_bytes']}B, tcp_mtu_probing={tcp_probing})")
 
         # TEST 2: DNS Leak Check (tunneled DNS succeeds; direct ISP DNS 192.0.2.1:53 & :853 blocked!)
-        print("[2/7] Testing DNS leak lock...")
+        print("[2/8] Testing DNS leak lock...")
         r_dns_ok = ns_exec("import socket; print(socket.gethostbyname('vpn.hadal.test'))")
         assert r_dns_ok.returncode == 0 and r_dns_ok.stdout.strip() == "198.51.100.1", f"Tunneled DNS failed: {r_dns_ok.stderr} {r_dns_ok.stdout}"
         r_dns_leak = ns_exec("""
@@ -442,7 +462,7 @@ except Exception as e:
         print(f"      PASS: Tunneled DNS resolved 198.51.100.1; rogue ISP UDP/53 {r_dns_leak.stdout.strip()}")
 
         # TEST 3: IPv6 Leak Check (attempt IPv6 TCP & UDP to fd00:dead::1 -> must fail/block)
-        print("[3/7] Testing IPv6 leak lock...")
+        print("[3/8] Testing IPv6 leak lock...")
         r_v6 = ns_exec("""
 import socket
 s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
@@ -456,7 +476,7 @@ except Exception as e:
         print(f"      PASS: {r_v6.stdout.strip()}")
 
         # TEST 4: cgroupv2 L3 Split Tunnel Bypass Check
-        print("[4/7] Testing cgroupv2 L3 split-tunnel bypass...")
+        print("[4/8] Testing cgroupv2 L3 split-tunnel bypass...")
         r_split = subprocess.run(
             [
                 "nsenter", "-t", str(cli_proc.pid), "-m", "-n",
@@ -477,7 +497,7 @@ print(urllib.request.urlopen('http://198.51.100.1:8080', timeout=3).read().decod
         print(f"      PASS: Bypassed cgroup process exited directly via {r_split.stdout.strip()}")
 
         # TEST 5: Already-running process holding pre-existing keep-alive VPN connection & UNCONN UDP/UDP6 QUIC sockets
-        print("[5/7] Testing live running-process cgroup move + ResetAppSockets handoff...")
+        print("[5/8] Testing live running-process cgroup move + ResetAppSockets handoff...")
         pre_sock_code = f"""
 import http.client, os, socket, sys
 c = http.client.HTTPConnection('198.51.100.1', 8080, timeout=3)
@@ -558,7 +578,7 @@ print('AFTER:' + r2 + ':' + ','.join(udp_aborted), flush=True)
         print(f"      PASS: Running PID shifted {first_line} -> {second_line}; default VPN traffic stayed intact")
 
         # TEST 6: Connected Per-Server Gaming Verification (hadal-probe isolated on table 51840 while Protected + killswitch + rp_filter=1)
-        print("[6/7] Testing live connected VerifyGamingTunnels across active & secondary WG servers...")
+        print("[6/8] Testing live connected VerifyGamingTunnels across active & secondary WG servers...")
         verify_resp = ipc_call(sock_path, {
             "op": "verify_gaming_tunnels",
             "data": {
@@ -602,7 +622,7 @@ print('AFTER:' + r2 + ':' + ','.join(udp_aborted), flush=True)
         )
 
         # TEST 7: Killswitch Collapse Check (abruptly delete hadal-wg; verify traffic is blocked!)
-        print("[7/7] Testing killswitch under abrupt tunnel collapse...")
+        print("[7/8] Testing killswitch under abrupt tunnel collapse...")
         subprocess.run(["nsenter", "-t", str(cli_proc.pid), "-n", "ip", "link", "del", "hadal-wg"], check=True)
         st_drop = ipc_call(sock_path, {"op": "status"})["data"]
         assert st_drop["state"] == "killswitch_locked", f"Expected killswitch_locked, got: {st_drop}"
@@ -624,6 +644,48 @@ except Exception as e:
         assert r_reconn.stdout.strip() == "SRC=10.99.0.2", f"Reconnect traffic failed: {r_reconn.stdout} {r_reconn.stderr}"
         print(f"      PASS: State={st_drop['state']}, post-drop traffic {r_ks.stdout.strip()}, and reconnect from KillswitchLocked restored SRC=10.99.0.2")
 
+        # TEST 8: Hidden Inner-Tunnel PMTU Blackhole (silent drop > 1370 B inside tunnel, no ICMP Frag-Needed)
+        print("[8/8] Testing inner-tunnel PMTU bottleneck (silent MTU=1370 drop) auto-clamp & oversized TCP POST...")
+        subprocess.run(
+            ["nsenter", "-t", str(srv_proc.pid), "-n", "nft", "-f", "-"],
+            input=(
+                "table inet srv_mtu_cap {\n"
+                "  chain in_drop {\n"
+                "    type filter hook prerouting priority raw; policy accept;\n"
+                "    iifname \"wg-srv\" ip length > 1370 drop\n"
+                "  }\n"
+                "}\n"
+            ),
+            text=True,
+            check=True,
+        )
+        clamped_resp = ipc_call(sock_path, connect_req, timeout=20.0)
+        assert clamped_resp["status"] == "status" and clamped_resp["data"]["state"] == "protected", clamped_resp
+        clamped_mtu = clamped_resp["data"]["mtu"]
+        assert clamped_mtu is not None and 1280 <= clamped_mtu <= 1370, (
+            f"Expected inner-tunnel PMTU clamp <= 1370, got status={clamped_resp}"
+        )
+        link_show = subprocess.run(
+            ["nsenter", "-t", str(cli_proc.pid), "-n", "ip", "-o", "link", "show", "hadal-wg"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        assert f"mtu {clamped_mtu} " in link_show, f"Kernel hadal-wg MTU did not update to {clamped_mtu}: {link_show}"
+        # Prove an oversized (>2048 B) TCP POST (analogous to OpenSSL 4 PQ TLS ClientHello) completes immediately
+        r_big = ns_exec("""
+import urllib.request
+payload = b'X' * 3072
+req = urllib.request.Request('http://198.51.100.1:8080/big', data=payload, method='POST')
+print(urllib.request.urlopen(req, timeout=3).read().decode())
+""")
+        assert r_big.returncode == 0 and r_big.stdout.strip() == "SRC=10.99.0.2:LEN=3072", (
+            f"Oversized TCP POST failed through clamped MTU={clamped_mtu} tunnel: stdout={r_big.stdout!r} stderr={r_big.stderr!r}"
+        )
+        subprocess.run(
+            ["nsenter", "-t", str(srv_proc.pid), "-n", "nft", "delete", "table", "inet", "srv_mtu_cap"],
+            check=True,
+        )
+        print(f"      PASS: Auto-clamped hadal-wg MTU 1412 -> {clamped_mtu} and completed 3072B TCP POST cleanly")
+
         # Clean shutdown via IPC
         ipc_call(sock_path, {"op": "disconnect", "data": {"keep_killswitch": False}})
         ipc_call(sock_path, {"op": "shutdown"})
@@ -643,7 +705,7 @@ except Exception as e:
         assert len(sniff["non_wg_v4"]) == 0, f"UNEXPECTED IPv4 LEAK PACKETS: {sniff['non_wg_v4']}"
         assert len(sniff["rogue_dns"]) == 0, f"UNEXPECTED DNS LEAK PACKETS: {sniff['rogue_dns']}"
         assert len(sniff["ipv6_leaks"]) == 0, f"UNEXPECTED IPv6 LEAK PACKETS: {sniff['ipv6_leaks']}"
-        print("ALL 7 REAL-KERNEL NETNS LEAK, SPLIT-TUNNEL & CONNECTED-PROBE TESTS PASSED WITH 0 LEAKS!")
+        print("ALL 8 REAL-KERNEL NETNS LEAK, SPLIT-TUNNEL, PMTU & CONNECTED-PROBE TESTS PASSED WITH 0 LEAKS!")
 
     finally:
         for p in (srv_proc, cli_proc):
