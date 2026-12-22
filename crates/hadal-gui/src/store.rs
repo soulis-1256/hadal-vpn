@@ -17,16 +17,54 @@ use crate::state::{AppController, DaemonEnvelope};
 use crate::theme::{HadalTheme, apply_palette, dux_palette};
 use crate::tray::{sync_tray_status, sync_tray_theme};
 
-/// Persistent scroll handles for every scrollable view, retained across both
-/// route navigation (`Back`) and tray popover hide/reopen cycles.
+/// Retained scroll handle plus reset generation so forward navigation (`open_route`)
+/// starts at the top while back navigation (`pop_route`) restores the parent's scroll.
+#[derive(Clone, Default)]
+pub struct RetainedScroll {
+    pub handle: ScrollHandle,
+    pub epoch: usize,
+}
+
+impl RetainedScroll {
+    pub fn reset(&mut self) {
+        self.handle = ScrollHandle::new();
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+}
+
+/// Per-route scroll handles retained across back navigation and tray hide/reopen cycles.
 #[derive(Clone, Default)]
 pub struct RouteScrolls {
-    pub home: ScrollHandle,
-    pub gaming: ScrollHandle,
-    pub settings: ScrollHandle,
-    pub split_tunnel: ScrollHandle,
-    pub add_app: ScrollHandle,
-    pub about: ScrollHandle,
+    pub home: RetainedScroll,
+    pub gaming: RetainedScroll,
+    pub settings: RetainedScroll,
+    pub split_tunnel: RetainedScroll,
+    pub add_app: RetainedScroll,
+    pub about: RetainedScroll,
+}
+
+impl RouteScrolls {
+    pub fn reset(&mut self, route: Route) {
+        match route {
+            Route::Home => self.home.reset(),
+            Route::Gaming => self.gaming.reset(),
+            Route::Settings => self.settings.reset(),
+            Route::SplitTunnel => self.split_tunnel.reset(),
+            Route::AddApp => self.add_app.reset(),
+            Route::About => self.about.reset(),
+        }
+    }
+
+    pub fn slot(&self, route: Route) -> &RetainedScroll {
+        match route {
+            Route::Home => &self.home,
+            Route::Gaming => &self.gaming,
+            Route::Settings => &self.settings,
+            Route::SplitTunnel => &self.split_tunnel,
+            Route::AddApp => &self.add_app,
+            Route::About => &self.about,
+        }
+    }
 }
 
 /// Primary navigation destinations inside the single Hadal popover window.
@@ -357,6 +395,9 @@ impl HadalStore {
         if self.current_route() == route {
             return;
         }
+        // Forward navigation always starts the destination screen at the top,
+        // while keeping parent routes on the stack untouched for Back restoration.
+        self.scrolls.reset(route);
         self.route_stack.push(route);
         match route {
             Route::Settings | Route::SplitTunnel => self.refresh_split_statuses(None),
@@ -369,7 +410,9 @@ impl HadalStore {
     pub fn pop_route(&mut self, cx: &mut Context<Self>) -> bool {
         self.game_picker_open = false;
         if self.route_stack.len() > 1 {
-            self.route_stack.pop();
+            if let Some(popped) = self.route_stack.pop() {
+                self.scrolls.reset(popped);
+            }
             cx.notify();
             true
         } else {
@@ -379,8 +422,14 @@ impl HadalStore {
 
     pub fn pop_to_home(&mut self, cx: &mut Context<Self>) {
         self.game_picker_open = false;
-        self.route_stack.clear();
-        self.route_stack.push(Route::Home);
+        while self.route_stack.len() > 1 {
+            if let Some(popped) = self.route_stack.pop() {
+                self.scrolls.reset(popped);
+            }
+        }
+        if self.route_stack.is_empty() {
+            self.route_stack.push(Route::Home);
+        }
         cx.notify();
     }
 
@@ -1391,8 +1440,38 @@ pub fn set_auto_connect_enabled(settings: &mut AppSettings, enabled: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_gaming_scan_key, resolve_killswitch_checked};
+    use super::{Route, RouteScrolls, normalize_gaming_scan_key, resolve_killswitch_checked};
+    use gpui::{Point, px};
     use hadal_core::TunnelState;
+
+    #[test]
+    fn route_scrolls_reset_only_target_and_bump_epoch() {
+        let mut scrolls = RouteScrolls::default();
+        scrolls.home.handle.set_offset(Point::new(px(0.0), px(-180.0)));
+        scrolls
+            .settings
+            .handle
+            .set_offset(Point::new(px(0.0), px(-240.0)));
+        scrolls
+            .split_tunnel
+            .handle
+            .set_offset(Point::new(px(0.0), px(-90.0)));
+
+        // Pushing into SplitTunnel resets SplitTunnel only; parent Settings and Home survive.
+        scrolls.reset(Route::SplitTunnel);
+        assert_eq!(scrolls.split_tunnel.handle.offset().y, px(0.0));
+        assert_eq!(scrolls.split_tunnel.epoch, 1);
+        assert_eq!(scrolls.settings.handle.offset().y, px(-240.0));
+        assert_eq!(scrolls.settings.epoch, 0);
+        assert_eq!(scrolls.home.handle.offset().y, px(-180.0));
+
+        // Returning to Home and pushing into Settings resets Settings to top while Home survives.
+        scrolls.reset(Route::Settings);
+        assert_eq!(scrolls.settings.handle.offset().y, px(0.0));
+        assert_eq!(scrolls.settings.epoch, 1);
+        assert_eq!(scrolls.home.handle.offset().y, px(-180.0));
+        assert_eq!(scrolls.slot(Route::Settings).epoch, 1);
+    }
 
     #[test]
     fn normalize_gaming_scan_key_tracks_game_and_manual_host_state() {

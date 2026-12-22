@@ -5,126 +5,118 @@
 <h1 align="center">Hadal VPN</h1>
 
 <p align="center">
-  A Linux-native, open-source WireGuard VPN client built for Surfshark accounts around a privileged Rust network daemon (<code>hadald</code>), a terminal controller (<code>hadal-cli</code>), and a native GPU-accelerated GPUI desktop tray popover (<code>hadal-gui</code>) with Material 3 Expressive styling and live Dux Shell / Matugen color sync.
+  A fast, native Linux WireGuard client for Surfshark — with a desktop tray app, CLI, persistent killswitch, per-app split tunneling, and automatic gaming route optimization.
 </p>
 
-![Hadal VPN — Material 3 Expressive GPUI Popover: Locations, Gaming Boost, cgroupv2 Split Tunneling, and Settings](assets/hadal-preview.png)
+![Hadal VPN — Locations, Gaming Boost, Split Tunneling, and Settings](assets/hadal-preview.png)
 
-> **Unofficial Client:** Hadal VPN is an independent, community-developed open-source project. It is not affiliated with, endorsed by, or sponsored by Surfshark B.V.
+> **Unofficial Client:** Hadal VPN is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Surfshark B.V.
 >
-> **Platform scope:** Linux only (`systemd`, kernel WireGuard, `nftables`, `rtnetlink`, `cgroupv2`).
-
-## Architecture Overview
-
-- **`hadal-core`**: Surfshark API auth (6-char Quick Pair code + automatic JWT refresh, no password handling), cluster discovery, Gaming Mode DoH/ICMP probing, XDG `.desktop` + `cgroupv2` split-tunnel helpers, and Unix-socket IPC schema.
-- **`hadald`**: Privileged `systemd` daemon running as `root` and listening on `/run/hadald/hadald.sock` (`0660 root:network`). Manages kernel WireGuard (`hadal-wg`), policy routing (`table 51839`) with RFC 4821 TCP PLPMTUD (`tcp_mtu_probing`), inner-tunnel PMTU auto-clamping, `nftables` killswitch / IPv6 / DNS leak locks & host/forwarded MSS clamping, `systemd-resolved` D-Bus DNS-over-TLS, `NETLINK_SOCK_DIAG` socket handoff, and `CONTROL_FWMARK` (`0xca6d`) control-plane probes.
-- **`hadal-cli`**: Fast CLI for login, connection management, Gaming Mode scans, `cgroupv2` split tunneling, and diagnostics.
-- **`hadal-gui`**: Compact `396×560` native GPUI tray-resident popover (`StatusNotifierItem` via `gpui-tray`) with Material 3 Expressive styling, Light/Dark & live Dux / Matugen theme sync (including dynamic SVG tray icon tinting), direct searchable country/city list, auto-detected Gaming Boost, and optional Hyprland Lua snapping (`contrib/hyprland-hadal.lua`).
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md) for deep-dive technical and UI documentation.
+> **Linux only:** Built around `systemd`, kernel WireGuard, and `nftables`.
 
 ---
 
-## Prerequisites
+## Features
 
-### Runtime Requirements
-- Linux kernel with WireGuard (`CONFIG_WIREGUARD`) and `cgroupv2` unified hierarchy
-- `systemd` and `systemd-resolved` (or `resolv.conf` fallback via `--dns-mode resolv-conf`)
-- `nftables` (`nft` binary) and `iputils` (`ping` with `-M do` and `-m` fwmark support)
-- For `hadal-gui`: Vulkan driver + `wayland`/`libxcb`, `libxkbcommon`, `fontconfig`, and a `StatusNotifierItem` system tray host (e.g. Waybar, Quickshell/DMS, KDE, GNOME AppIndicator)
-
-### Build Dependencies
-- **Rust toolchain** (`cargo`, `rustc`) + `lld`
-- System dev packages:
-  - **Arch / CachyOS:** `base-devel lld pkgconf wayland libxcb libxkbcommon libxkbcommon-x11 fontconfig freetype2 vulkan-headers openssl nftables iputils`
-  - **Debian / Ubuntu (22.04+):** `build-essential lld pkg-config libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libudev-dev libdbus-1-dev libssl-dev nftables iputils-ping`
-  - **Fedora:** `gcc lld pkgconf wayland-devel libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel freetype-devel vulkan-loader-devel dbus-devel openssl-devel nftables iputils`
+- **Native kernel WireGuard** — fast, low-overhead tunnels with automatic MTU tuning so connections don't stall on PPPoE or constrained networks.
+- **Persistent killswitch & leak protection** — blocks non-VPN IPv4, IPv6, and DNS traffic if the tunnel drops, arms before your network comes online on boot, and keeps local LAN / DHCP working when enabled.
+- **Per-app split tunneling** — choose apps to bypass the VPN (or route exclusively through it), automatically tracking newly launched apps and their child processes.
+- **Gaming Boost** — detects your live game match server, benchmarks nearby WireGuard servers against it, and connects to the lowest-latency route (with optional game-only routing).
+- **Tray app & CLI** — lightweight Rust desktop popover (`hadal-gui`) with dark/light modes and optional live Dux / Matugen theme sync, backed by a full terminal client (`hadal-cli`) and background service (`hadald`).
+- **Passwordless login** — authenticates using Surfshark's 6-character Quick Pair code; your Surfshark password is never entered or stored.
 
 ---
 
-## Install Prebuilt Release (Linux x86_64)
+## Install
 
-Download the latest release artifact from **GitHub Releases** (`soulis-1256/hadal-vpn`):
+### Prebuilt Packages (Linux x86_64)
 
+Download the latest release from [GitHub Releases](https://github.com/soulis-1256/hadal-vpn/releases):
+
+- **Arch / CachyOS:** `sudo pacman -U ./hadal-vpn-*.pkg.tar.zst`
 - **Debian / Ubuntu:** `sudo apt install ./hadal-vpn_*_amd64.deb`
 - **Fedora / RHEL:** `sudo dnf install ./hadal-vpn-*.x86_64.rpm`
-- **Arch / CachyOS:** `sudo pacman -U ./hadal-vpn-*.pkg.tar.zst`
-- **Any systemd distro (release installer):**
-  ```bash
-  # Uses `gh release download` when authenticated (works for private repos), or curl for public repos:
-  bash scripts/install.sh --from-release
-  ```
+- **Any systemd distro:** `bash scripts/install.sh --from-release`
 
-After installing a `.deb`/`.rpm`/`.pkg.tar.zst` package, add your user to the `network` group (re-login once) and enable the tray service:
+Then add your user to the `network` group (re-login once) and enable the tray service:
 
 ```bash
 sudo usermod -aG network "$USER"
 systemctl --user enable --now hadal-gui.service
 ```
 
----
+### Build from Source
 
-## Build & Install from Source
+Requires Rust (`cargo`, `rustc`), `lld`, `nftables`, `iputils`, and standard desktop graphics headers:
 
-1. One-command build, install, and service restart:
+- **Arch / CachyOS:** `base-devel lld pkgconf wayland libxcb libxkbcommon libxkbcommon-x11 fontconfig freetype2 vulkan-headers openssl nftables iputils`
+- **Debian / Ubuntu (22.04+):** `build-essential lld pkg-config libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libudev-dev libdbus-1-dev libssl-dev nftables iputils-ping`
+- **Fedora:** `gcc lld pkgconf wayland-devel libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel freetype-devel vulkan-loader-devel dbus-devel openssl-devel nftables iputils`
 
-```bash
-./scripts/install.sh              # builds release binaries, installs, restarts hadald & hadal-gui
-./scripts/install.sh --reconnect  # same, and reconnects to your previous VPN node after hadald restarts
-./scripts/install.sh --ui-only    # rebuild & restart only hadal-gui + hadal-cli (keeps VPN connected)
-```
-
-2. Fast local development without restarting `hadald`:
+Build, install, and start the services:
 
 ```bash
-./scripts/dev.sh gui              # runs `cargo run -p hadal-gui -- --show` against the live hadald
-./scripts/dev.sh cli status       # runs `cargo run -p hadal-cli` against the live hadald
+./scripts/install.sh              # build, install, and restart hadald & hadal-gui
+./scripts/install.sh --reconnect  # same, and reconnect to your previous VPN server
+./scripts/install.sh --ui-only    # rebuild & restart only the GUI and CLI (keeps VPN up)
 ```
 
-3. *(Optional)* Hyprland `0.55+` / `0.57+` popover rules:
-`hadal-gui` registers its floating/borderless rules automatically via `hyprctl eval` on launch. You can also load [contrib/hyprland-hadal.lua](contrib/hyprland-hadal.lua) in your Hyprland Lua config.
+For local development against a running `hadald`:
+
+```bash
+./scripts/dev.sh gui              # launch hadal-gui directly
+./scripts/dev.sh cli status       # run hadal-cli against the live daemon
+```
 
 ---
 
 ## Quick Usage
 
-### CLI (`hadal-cli`)
+### Desktop App
+
+Launch **Hadal VPN** from your app launcher or click the system tray icon (`Esc` or `-` minimizes back to the tray).
+
+On Hyprland, floating and tray-snapping rules are applied automatically at startup; you can also include [contrib/hyprland-hadal.lua](contrib/hyprland-hadal.lua) directly in your config.
+
+### CLI
 
 ```bash
-# Authenticate (6-character Quick Pair code via Surfshark web/app; no password stored)
+# Sign in with a 6-character Surfshark Quick Pair code
 hadal-cli code
 
-# Connect / inspect status / disconnect
+# Connect, check status, or disconnect
 hadal-cli connect --server de-fra
 hadal-cli status
-hadal-cli disconnect                # add --keep-killswitch to stay fail-closed
+hadal-cli disconnect                  # add --keep-killswitch to stay locked
 
-# Gaming Mode: probe DoH pools & WAN PMTU, then connect to best physical route
+# Gaming Boost: find and connect to the lowest-latency route
 hadal-cli gaming --game fortnite --region eu-de --connect
 hadal-cli gaming --game fortnite --region eu-de --connect --game-only
 
-# Layer-3 cgroupv2 split tunneling
-hadal-cli split mode bypass         # or only-vpn / off
+# Per-app split tunneling
+hadal-cli split mode bypass           # bypass | only-vpn | off
 hadal-cli split launch discord
 hadal-cli split move steam
 hadal-cli split status
 ```
 
-### Desktop Tray App (`hadal-gui`)
-Launch `hadal-gui` from your app launcher or terminal (`Escape` or `-` minimizes to the tray). Switch between **Material 3 Expressive Dark**, **Light**, or live **Dux Matugen** desktop color sync from **Settings → Appearance**:
-
-![Hadal VPN — Material 3 Expressive Dark, Light, and live Dux Matugen color sync](assets/hadal-themes.png)
-
 ---
 
-## Testing
+## Documentation & Testing
+
+Deep technical details live in [`docs/`](docs/):
+
+- [**Architecture Overview**](docs/ARCHITECTURE.md) — crate structure, privilege separation, routing/firewall design, Gaming Boost pipeline, and UI architecture.
+- [**Technical Specification**](docs/SPEC.md) — IPC schema, routing tables, fwmarks, nftables chains, PMTU/MSS math, cgroupv2 slice layout, DNS/killswitch invariants, and file paths.
+
+Run the test suites:
 
 ```bash
-# Tier 1: Rust unit & DI tests + unprivileged nftables syntax validation (`unshare -Urn`)
+# Unit, integration, and unprivileged nftables syntax tests
 cargo test --workspace --exclude hadald
 cargo test -p hadald --lib --test daemon_tests
 
-# Tier 2: Full kernel netns + veth + WireGuard + AF_PACKET leak & split-tunnel E2E suite
+# Real-kernel netns leak, split-tunnel, PMTU, and live-probe E2E suite
 cargo test -p hadald --test netns_e2e -- --nocapture
 ```
 

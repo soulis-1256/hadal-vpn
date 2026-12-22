@@ -7,6 +7,8 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crate::store::RetainedScroll;
+
 const WHEEL_SPRING: SpringConfig = SpringConfig::new(1600.0, 80.0, 1.0);
 pub(super) const SHAPE_SPRING: SpringConfig = SpringConfig::new(1024.0, 64.0, 1.0);
 
@@ -180,13 +182,15 @@ impl RenderOnce for ExpressiveButton {
 pub(super) struct SmoothScroll {
     pane: Stateful<Div>,
     handle: ScrollHandle,
+    epoch: usize,
 }
 
 impl SmoothScroll {
-    pub(super) fn retained(pane: Stateful<Div>, handle: &ScrollHandle) -> Self {
+    pub(super) fn retained(pane: Stateful<Div>, scroll: &RetainedScroll) -> Self {
         Self {
             pane,
-            handle: handle.clone(),
+            handle: scroll.handle.clone(),
+            epoch: scroll.epoch,
         }
     }
 }
@@ -199,7 +203,8 @@ struct Wheel {
 impl RenderOnce for SmoothScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = Element::id(&self.pane).unwrap_or_else(|| ElementId::from("scroll"));
-        let wheel = window.use_keyed_state(id, cx, |_, _| Wheel::default());
+        let wheel_key = (id, format!("e{}", self.epoch));
+        let wheel = window.use_keyed_state(wheel_key, cx, |_, _| Wheel::default());
         let handle = self.handle;
         let target = wheel.read(cx).target;
         let playback = if target.is_some() {
