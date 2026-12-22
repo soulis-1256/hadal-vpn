@@ -12,7 +12,7 @@ use crate::theme::{FONT_DISPLAY, FONT_MONO, HadalTheme};
 use crate::views::motion::{ExpressiveCard, SmoothScroll, entrance};
 use crate::views::{
     PopoverInputs, flag_badge, hadal_icon, m3_switch, m3_text_field, m3e_wavy_progress_bar,
-    menu_chevron, pill_btn, setting_row, settings_segment,
+    menu_chevron, pill_btn, setting_row, settings_section, settings_segment,
 };
 
 /// Seamless Material 3 Expressive Gaming Boost view:
@@ -40,6 +40,8 @@ pub fn render_gaming_view(
     let is_busy = run_mode != GamingRunMode::Idle;
     let is_scanning = run_mode == GamingRunMode::Scanning;
     let is_connecting_best = run_mode == GamingRunMode::ConnectingBest;
+    let tunnel_busy = state.tunnel_busy;
+    let has_fresh_report = state.has_fresh_gaming_report();
     let report = state.gaming_report.clone();
     let error = state.gaming_error.clone();
     let manual_open = state.gaming_manual_open;
@@ -59,80 +61,62 @@ pub fn render_gaming_view(
     let st_manual = store.clone();
     let soft = theme.soft;
 
-    // 1. Single clean Game Picker trigger (spring-morphed ExpressiveCard, no region dropdown!)
-    let game_picker = inputs.game_menu_anchor.wrap(
-        ExpressiveCard::with_radii(
-            div()
-                .id("gaming-game-picker")
-                .w_full()
-                .h(px(46.0))
-                .px(px(14.0))
-                .bg(theme.panel)
-                .border_1()
-                .border_color(if picker_open {
-                    theme.accent
-                } else {
-                    theme.line.opacity(0.65)
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(soft))
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, _, cx| {
-                    st_picker.update(cx, |s, cx| {
-                        s.game_picker_open = !s.game_picker_open;
-                        cx.notify();
-                    });
-                })
-                .child(
-                    div()
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(9.0))
-                        .bg(theme.select)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(hadal_icon("radar", 15.0, theme.accent)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.muted)
-                                .child("Game · Auto-detect server"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.ink)
-                                .truncate()
-                                .child(active_game_name.clone()),
-                        ),
-                )
-                .child(menu_chevron("gaming-picker-chev", picker_open, theme.muted)),
-            16.0,
-            12.0,
-            10.0,
-        ),
+    // 1. Dropdown B: External M3E section header + clean icon-free 46px single-line game picker
+    let game_picker = settings_section(
+        "Game · Auto-detect server",
+        div().w_full().child(inputs.game_menu_anchor.wrap(
+            ExpressiveCard::with_radii(
+                div()
+                    .id("gaming-game-picker")
+                    .w_full()
+                    .h(px(46.0))
+                    .px(px(14.0))
+                    .bg(theme.panel)
+                    .border_1()
+                    .border_color(if picker_open {
+                        theme.accent
+                    } else {
+                        theme.line.opacity(0.65)
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(soft))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, _, cx| {
+                        st_picker.update(cx, |s, cx| {
+                            s.game_picker_open = !s.game_picker_open;
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.ink)
+                            .truncate()
+                            .child(active_game_name.clone()),
+                    )
+                    .child(menu_chevron("gaming-picker-chev", picker_open, theme.muted)),
+                16.0,
+                12.0,
+                10.0,
+            ),
+        )),
+        theme,
     );
 
-    // 2. Game-Only Split toggle segment
+    // 2. Game-Only Split toggle segment (icon-free for a clean Gaming Boost layout)
     let split_card = settings_segment(theme).child(setting_row(
-        Some("git-branch"),
+        None,
         "Game-Only Split",
         "Route only match traffic through VPN",
         m3_switch("gaming-game-only-sw", game_only, false, theme, move |_, _, cx| {
@@ -144,7 +128,24 @@ pub fn render_gaming_view(
         theme,
     ));
 
-    // 3. Scan & Connect Best CTA row
+    // 3. Smart Scan / Rescan + Scan & Connect / Connect Best (zero redundant button icons)
+    let actions_disabled = is_busy || tunnel_busy;
+    let scan_label = if is_scanning {
+        "Scanning…"
+    } else if has_fresh_report {
+        "Rescan"
+    } else {
+        "Scan"
+    };
+    let best_label = if is_connecting_best {
+        "Optimizing…"
+    } else if tunnel_busy {
+        "Connecting…"
+    } else if has_fresh_report {
+        "Connect Best"
+    } else {
+        "Scan & Connect"
+    };
     let actions = div()
         .w_full()
         .flex()
@@ -152,34 +153,36 @@ pub fn render_gaming_view(
         .gap(px(8.0))
         .child(div().flex_1().child(pill_btn(
             "gaming-scan-btn",
-            if is_scanning { "Scanning…" } else { "Scan" },
-            Some("radar"),
+            scan_label,
+            None,
             40.0,
             theme.soft,
             theme.ink,
             None,
             theme.select,
-            is_busy,
+            actions_disabled,
             move |_, _, cx| {
                 st_scan.update(cx, |s, cx| s.run_gaming_scan(false, cx));
             },
         )))
         .child(div().flex_1().child(pill_btn(
             "gaming-connect-best-btn",
-            if is_connecting_best {
-                "Optimizing…"
-            } else {
-                "Connect Best"
-            },
-            Some("zap"),
+            best_label,
+            None,
             40.0,
             theme.accent,
             theme.on_accent,
             None,
             theme.accent_hover,
-            is_busy,
+            actions_disabled,
             move |_, _, cx| {
-                st_best.update(cx, |s, cx| s.run_gaming_scan(true, cx));
+                st_best.update(cx, |s, cx| {
+                    if has_fresh_report {
+                        s.connect_best_gaming_cached(cx);
+                    } else {
+                        s.run_gaming_scan(true, cx);
+                    }
+                });
             },
         )));
 
@@ -244,18 +247,10 @@ pub fn render_gaming_view(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(7.0))
-                        .child(hadal_icon("radar", 15.0, theme.warn))
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.warn)
-                                .child(err_heading),
-                        ),
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.warn)
+                        .child(err_heading),
                 )
                 .child(
                     div()
@@ -280,39 +275,29 @@ pub fn render_gaming_view(
                     .rounded(px(15.0))
                     .bg(theme.select.opacity(0.75))
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(9.0))
-                    .child(hadal_icon("radar", 15.0, theme.accent))
+                    .flex_col()
+                    .gap(px(1.5))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.5))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.ink)
-                                    .truncate()
-                                    .child(format!("Detected · {region_lbl}")),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(12.0))
-                                    .text_color(theme.muted)
-                                    .truncate()
-                                    .child(format!(
-                                        "{}:{} ({}) · {}",
-                                        det.remote_ip,
-                                        det.remote_port,
-                                        det.protocol.to_uppercase(),
-                                        det.process_name
-                                    )),
-                            ),
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.ink)
+                            .truncate()
+                            .child(format!("Detected · {region_lbl}")),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(12.0))
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(format!(
+                                "{}:{} ({}) · {}",
+                                det.remote_ip,
+                                det.remote_port,
+                                det.protocol.to_uppercase(),
+                                det.process_name
+                            )),
                     ),
             );
         }
@@ -657,7 +642,7 @@ pub fn render_gaming_view(
             );
         }
     } else {
-        // Calm LightNote-style guided empty state explaining seamless auto-detect!
+        // Calm guided empty state explaining seamless auto-detect
         content = content.child(
             div()
                 .w_full()
@@ -669,18 +654,7 @@ pub fn render_gaming_view(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(40.0))
-                        .h(px(40.0))
-                        .rounded_full()
-                        .bg(theme.select)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(hadal_icon("radar", 20.0, theme.accent)),
-                )
+                .gap(px(6.0))
                 .child(
                     div()
                         .font_family(FONT_DISPLAY)
@@ -696,7 +670,7 @@ pub fn render_gaming_view(
                         .line_height(px(18.5))
                         .text_color(theme.muted)
                         .text_center()
-                        .child("Join a match and press Scan. Hadal automatically finds your current match server and ranks the lowest-ping WireGuard routes."),
+                        .child("Join a match and press Scan or Scan & Connect. Hadal finds your live match server and ranks the lowest-ping WireGuard routes."),
                 ),
         );
     }
@@ -753,7 +727,7 @@ pub fn render_gaming_view(
                         .gap(px(6.0))
                         .child(m3_text_field(
                             &inputs.gaming_manual_host,
-                            Some("server"),
+                            None,
                             36.0,
                             theme,
                             window,

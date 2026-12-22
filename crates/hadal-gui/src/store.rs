@@ -118,6 +118,7 @@ pub enum AsyncUiEvent {
     SettingsSaved(Result<AppSettings, String>),
     GamingScanDone {
         connect_best: bool,
+        scan_key: (String, Option<String>),
         res: Result<GamingScanReport, String>,
     },
     SplitStatusesLoaded {
@@ -161,6 +162,23 @@ pub fn is_static_cluster(cluster: &Cluster) -> bool {
 
 pub fn apps_for_split_mode(st: &SplitTunnelConfig, mode: SplitMode) -> &[String] {
     st.apps_for_mode(mode)
+}
+
+/// Canonical cache key identifying which `(game_id, optional_manual_host)` a `GamingScanReport`
+/// belongs to so `Connect Best` reuses matching results immediately without re-scanning.
+#[must_use]
+pub fn normalize_gaming_scan_key(
+    game_id: &str,
+    manual_open: bool,
+    manual_host: &str,
+) -> (String, Option<String>) {
+    let manual = if manual_open {
+        let trimmed = manual_host.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    } else {
+        None
+    };
+    (game_id.trim().to_ascii_lowercase(), manual)
 }
 
 /// Resolve the effective UI state of the Killswitch switch:
@@ -232,6 +250,7 @@ pub struct HadalStore {
     // Gaming Boost (auto-detect live server on Scan)
     pub gaming_run_mode: GamingRunMode,
     pub gaming_report: Option<GamingScanReport>,
+    pub gaming_report_key: Option<(String, Option<String>)>,
     pub gaming_error: Option<String>,
     pub gaming_manual_open: bool,
     pub gaming_manual_host: String,
@@ -295,6 +314,7 @@ impl HadalStore {
             killswitch_req_seq: 0,
             gaming_run_mode: GamingRunMode::Idle,
             gaming_report: None,
+            gaming_report_key: None,
             gaming_error: None,
             gaming_manual_open: false,
             gaming_manual_host: String::new(),
@@ -866,6 +886,36 @@ impl HadalStore {
         cx.notify();
     }
 
+    #[must_use]
+    pub fn current_gaming_scan_key(&self) -> (String, Option<String>) {
+        let game_id = self
+            .active_game()
+            .map(|g| g.id.as_str())
+            .unwrap_or(self.settings.favorite_game.as_str());
+        normalize_gaming_scan_key(game_id, self.gaming_manual_open, &self.gaming_manual_host)
+    }
+
+    /// True when the displayed `gaming_report` has ranked candidates matching the currently
+    /// selected game & manual host, allowing `Connect Best` to connect immediately without rescanning.
+    #[must_use]
+    pub fn has_fresh_gaming_report(&self) -> bool {
+        self.gaming_report
+            .as_ref()
+            .is_some_and(|r| !r.candidates.is_empty())
+            && self.gaming_report_key.as_ref() == Some(&self.current_gaming_scan_key())
+    }
+
+    pub fn connect_best_gaming_cached(&mut self, cx: &mut Context<Self>) {
+        if self.has_fresh_gaming_report()
+            && let Some(report) = self.gaming_report.clone()
+            && let Some(best) = report.candidates.first().cloned()
+        {
+            self.connect_gaming_candidate(&best, &report, cx);
+        } else {
+            self.run_gaming_scan(true, cx);
+        }
+    }
+
     pub fn run_gaming_scan(&mut self, connect_best: bool, cx: &mut Context<Self>) {
         if self.gaming_run_mode != GamingRunMode::Idle {
             return;
@@ -883,12 +933,8 @@ impl HadalStore {
             .active_game()
             .map(|g| g.id.clone())
             .unwrap_or_else(|| self.settings.favorite_game.clone());
-        let manual = if self.gaming_manual_open {
-            let trimmed = self.gaming_manual_host.trim().to_string();
-            (!trimmed.is_empty()).then_some(trimmed)
-        } else {
-            None
-        };
+        let scan_key = self.current_gaming_scan_key();
+        let manual = scan_key.1.clone();
         let game_only = self.settings.game_only_routing;
         let ctrl = self.controller.clone();
         let tx = self.tx.clone();
@@ -900,7 +946,11 @@ impl HadalStore {
             } else {
                 ctrl.scan_gaming_auto(&game_id, manual.as_deref()).await
             };
-            let _ = tx.send(AsyncUiEvent::GamingScanDone { connect_best, res });
+            let _ = tx.send(AsyncUiEvent::GamingScanDone {
+                connect_best,
+                scan_key,
+                res,
+            });
         });
     }
 
@@ -1232,12 +1282,17 @@ impl HadalStore {
                 }
                 Err(err) => self.show_toast(err, true, cx),
             },
-            AsyncUiEvent::GamingScanDone { connect_best, res } => {
+            AsyncUiEvent::GamingScanDone {
+                connect_best,
+                scan_key,
+                res,
+            } => {
                 self.gaming_run_mode = GamingRunMode::Idle;
                 match res {
                     Ok(report) => {
                         self.gaming_error = None;
                         self.gaming_report = Some(report);
+                        self.gaming_report_key = Some(scan_key);
                         if connect_best {
                             self.user_location = None;
                             self.refresh_daemon();
@@ -1271,6 +1326,7 @@ impl HadalStore {
                 self.user_me = None;
                 self.user_location = None;
                 self.gaming_report = None;
+                self.gaming_report_key = None;
                 self.gaming_error = None;
                 self.split_statuses_bypass.clear();
                 self.split_statuses_only_vpn.clear();
@@ -1335,8 +1391,24 @@ pub fn set_auto_connect_enabled(settings: &mut AppSettings, enabled: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_killswitch_checked;
+    use super::{normalize_gaming_scan_key, resolve_killswitch_checked};
     use hadal_core::TunnelState;
+
+    #[test]
+    fn normalize_gaming_scan_key_tracks_game_and_manual_host_state() {
+        assert_eq!(
+            normalize_gaming_scan_key("Fortnite", false, "1.2.3.4"),
+            ("fortnite".to_string(), None)
+        );
+        assert_eq!(
+            normalize_gaming_scan_key("  valorant ", true, "   "),
+            ("valorant".to_string(), None)
+        );
+        assert_eq!(
+            normalize_gaming_scan_key("cs2", true, " 18.197.42.10 "),
+            ("cs2".to_string(), Some("18.197.42.10".to_string()))
+        );
+    }
 
     #[test]
     fn resolve_killswitch_checked_tracks_optimistic_pending_and_live_daemon_state() {

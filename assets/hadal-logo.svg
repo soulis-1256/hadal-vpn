@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="59" fill="#f44336"/>
-  <g transform="translate(36 36) scale(5.75)" fill="#1c1212">
+  <rect width="256" height="256" rx="59" fill="#a9b3ff"/>
+  <g transform="translate(36 36) scale(5.75)" fill="#181a2b">
     <path fill-rule="evenodd" d="M16.05 1L5 11.5L8.5 14.5L11 11L8 19Q8 20 9.500 20.500H16.05ZM10.200 15Q14.200 15.500 15 19.500Q10.400 20 10.200 15Z"/>
     <path d="M16.05 19H10C9.500 23 7 23 4.500 24C2 25.500 1.500 28 2.500 30.500C3.500 27.500 6 27.500 8.500 26.500Q10 26 11 24.500C11 27 7.500 27.500 9 31.500C10 29 14 28 14 23.500H14.500V28L16.05 31.500Z"/>
     <g transform="matrix(-1 0 0 1 32 0)">

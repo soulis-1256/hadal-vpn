@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnimationExt, AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    AnimationExt, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Rgba, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px,
 };
 use hadal_core::{Cluster, TunnelState};
 
@@ -12,8 +13,14 @@ use crate::theme::{FONT_DISPLAY, FONT_MONO, HadalTheme};
 use crate::views::motion::{ExpressiveCard, SmoothScroll, entrance};
 use crate::views::{
     PopoverInputs, flag_badge, hadal_icon, icon_btn, icon_btn_spinning, m3_text_field,
-    menu_chevron, pill_btn,
+    menu_chevron, pill_btn, pill_btn_with_icon_color,
 };
+
+fn mix_hsla(base: Hsla, top: Hsla, weight: f32) -> Hsla {
+    Rgba::from(base)
+        .blend(Rgba::from(top).alpha(weight))
+        .into()
+}
 
 /// Material 3 Expressive Home view:
 /// 1. Search bar + spinning refresh + spring-morphed filter chips immediately below the header
@@ -33,7 +40,6 @@ pub fn render_home_view(
     let is_protected = status.state == TunnelState::Protected;
     let is_connecting = status.state == TunnelState::Connecting;
     let is_locked = status.state == TunnelState::KillswitchLocked;
-    let matugen = state.settings.matugen;
     let tunnel_busy = state.tunnel_busy;
     let killswitch = state.effective_killswitch_checked();
     let selected = state.selected_cluster().cloned();
@@ -106,7 +112,9 @@ pub fn render_home_view(
     {
         meta_parts.push(format!("MTU {mtu}"));
     }
-    let meta_line = if meta_parts.is_empty() {
+    let meta_line = if is_locked {
+        "Non-VPN traffic blocked".to_string()
+    } else if meta_parts.is_empty() {
         if daemon.reachable {
             "Pick any country above to connect".to_string()
         } else {
@@ -116,63 +124,54 @@ pub fn render_home_view(
         meta_parts.join(" · ")
     };
 
-    // Harmonize bottom dock surface with Dux Matugen (avoiding hardcoded teal clash on warm/red themes).
-    let (dock_bg, dock_border, title_fg, meta_fg) = if is_locked {
-        (
-            theme.danger_bg,
-            theme.danger.opacity(0.4),
-            theme.ink,
-            theme.muted,
-        )
-    } else if is_protected && !matugen {
-        (
-            theme.ok_bg,
-            theme.ok.opacity(0.35),
-            theme.ok_fg,
-            theme.ok_fg.opacity(0.82),
-        )
-    } else if is_protected {
-        (
-            theme.panel,
-            theme.ok.opacity(0.45),
-            theme.ink,
-            theme.muted,
-        )
+    // Option 2: Full-bleed gradient sheet advertising Connected / KillswitchLocked unmistakably
+    // in the active theme's own palette (zero clashing green border, zero washed-out pink CTA).
+    let (title_fg, meta_fg) = if is_protected || is_locked {
+        (theme.ink, mix_hsla(theme.muted, theme.ink, 0.34))
     } else {
-        (theme.panel, theme.line.opacity(0.65), theme.ink, theme.muted)
+        (theme.ink, theme.muted)
     };
 
-    let (cta_label, cta_icon, cta_bg, cta_hover, cta_fg) = if is_protected {
+    let (cta_label, cta_icon, cta_icon_fg, cta_bg, cta_hover, cta_fg, cta_border) = if is_protected
+    {
         (
             "Disconnect",
-            "power",
-            theme.danger,
-            theme.danger_hover,
-            theme.on_danger,
+            "power-off",
+            theme.accent,
+            theme.surface,
+            theme.panel,
+            theme.ink,
+            Some(theme.accent.opacity(0.32)),
         )
     } else if is_locked {
         (
             "Unlock Killswitch",
             "unlock",
+            theme.on_danger,
             theme.danger,
             theme.danger_hover,
             theme.on_danger,
+            None,
         )
     } else if is_connecting || tunnel_busy {
         (
             "Connecting…",
             "sync",
+            theme.on_accent,
             theme.link,
             theme.link,
             theme.on_accent,
+            None,
         )
     } else {
         (
             "Connect",
-            "shield",
+            "power",
+            theme.on_accent,
             theme.accent,
             theme.accent_hover,
             theme.on_accent,
+            None,
         )
     };
 
@@ -283,207 +282,171 @@ pub fn render_home_view(
         }
     }
 
-    // 4. Bottom Dock: active country + status badge + full-width expressive Connect/Disconnect CTA
-    let status_pill: Option<AnyElement> = if is_protected {
-        Some(
-            div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded_full()
-                .bg(if matugen {
-                    theme.ok.opacity(0.16)
-                } else {
-                    theme.surface.opacity(0.55)
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .flex_none()
-                .child(div().size(px(6.5)).rounded_full().bg(theme.ok))
-                .child(
-                    div()
-                        .font_family(FONT_DISPLAY)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.ok)
-                        .child("Protected"),
-                )
-                .into_any_element(),
-        )
-    } else if is_connecting {
-        Some(
-            div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded_full()
-                .bg(theme.link_bg)
-                .font_family(FONT_DISPLAY)
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.link)
-                .child("Syncing")
-                .into_any_element(),
-        )
-    } else if is_locked {
-        Some(
-            div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded_full()
-                .bg(theme.danger.opacity(0.2))
-                .font_family(FONT_DISPLAY)
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.danger)
-                .child("Locked")
-                .into_any_element(),
-        )
-    } else {
-        None
-    };
-
-    let bottom_dock = div()
+    // 4. Bottom Dock: Full-bleed gradient sheet (no double-box, no redundant Protected pill)
+    let mut bottom_dock = div()
         .w_full()
         .flex_none()
         .px(px(14.0))
-        .pt(px(10.0))
-        .pb(px(12.0))
+        .pt(px(13.0))
+        .pb(px(14.0))
         .rounded_b(px(21.0))
-        .border_t_1()
-        .border_color(theme.line.opacity(0.65))
-        .bg(theme.surface)
+        .flex()
+        .flex_col()
+        .gap(px(11.0));
+
+    bottom_dock = if is_protected {
+        let from = mix_hsla(theme.select, theme.accent, 0.36);
+        let to = mix_hsla(theme.surface, theme.select, 0.78);
+        bottom_dock
+            .border_t_2()
+            .border_color(theme.accent)
+            .bg(linear_gradient(
+                165.0,
+                linear_color_stop(from, 0.0),
+                linear_color_stop(to, 1.0),
+            ))
+    } else if is_locked {
+        let from = mix_hsla(theme.danger_bg, theme.danger, 0.30);
+        bottom_dock
+            .border_t_2()
+            .border_color(theme.danger)
+            .bg(linear_gradient(
+                165.0,
+                linear_color_stop(from, 0.0),
+                linear_color_stop(theme.danger_bg, 1.0),
+            ))
+    } else if is_connecting || tunnel_busy {
+        bottom_dock
+            .border_t_2()
+            .border_color(theme.accent.opacity(0.6))
+            .bg(theme.panel)
+    } else {
+        bottom_dock
+            .border_t_1()
+            .border_color(theme.line.opacity(0.75))
+            .bg(theme.panel)
+    };
+
+    let bottom_dock = bottom_dock
+        .when(!daemon.reachable, |sheet| {
+            sheet.child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(12.0))
+                    .bg(theme.warn_bg)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.warn)
+                            .child("hadald daemon offline"),
+                    )
+                    .child(pill_btn(
+                        "home-retry-daemon",
+                        "Retry",
+                        None,
+                        28.0,
+                        theme.surface,
+                        theme.ink,
+                        Some(theme.line),
+                        theme.soft,
+                        false,
+                        move |_, _, cx| {
+                            st_retry.update(cx, |s, _| s.refresh_daemon());
+                        },
+                    )),
+            )
+        })
+        .when_some(
+            daemon
+                .reachable
+                .then(|| status.last_error.clone())
+                .flatten(),
+            |sheet, err| {
+                sheet.child(
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(12.0))
+                        .bg(theme.danger_bg)
+                        .text_size(px(13.0))
+                        .text_color(theme.danger)
+                        .child(err),
+                )
+            },
+        )
         .child(
             div()
                 .w_full()
-                .p(px(12.0))
-                .rounded(px(20.0))
-                .bg(dock_bg)
-                .border_1()
-                .border_color(dock_border)
                 .flex()
-                .flex_col()
+                .flex_row()
+                .items_center()
                 .gap(px(10.0))
-                .when(!daemon.reachable, |card| {
-                    card.child(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(12.0))
-                            .bg(theme.warn_bg)
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.warn)
-                                    .child("hadald daemon offline"),
-                            )
-                            .child(pill_btn(
-                                "home-retry-daemon",
-                                "Retry",
-                                None,
-                                28.0,
-                                theme.surface,
-                                theme.ink,
-                                Some(theme.line),
-                                theme.soft,
-                                false,
-                                move |_, _, cx| {
-                                    st_retry.update(cx, |s, _| s.refresh_daemon());
-                                },
-                            )),
-                    )
-                })
-                .when_some(
-                    daemon
-                        .reachable
-                        .then(|| status.last_error.clone())
-                        .flatten(),
-                    |card, err| {
-                        card.child(
-                            div()
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .rounded(px(12.0))
-                                .bg(theme.danger_bg)
-                                .text_size(px(13.0))
-                                .text_color(theme.danger)
-                                .child(err),
-                        )
-                    },
-                )
+                .child(flag_badge(
+                    selected.as_ref().and_then(|c| c.country_code.as_deref()),
+                    32.0,
+                    22.0,
+                    theme,
+                ))
                 .child(
                     div()
-                        .w_full()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(flag_badge(
-                            selected.as_ref().and_then(|c| c.country_code.as_deref()),
-                            32.0,
-                            22.0,
-                            theme,
-                        ))
+                        .flex_col()
+                        .gap(px(1.5))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.5))
-                                .child(
-                                    div()
-                                        .font_family(FONT_DISPLAY)
-                                        .text_size(px(16.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(title_fg)
-                                        .truncate()
-                                        .child(primary_title),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(12.0))
-                                        .text_color(meta_fg)
-                                        .truncate()
-                                        .child(meta_line),
-                                ),
+                                .font_family(FONT_DISPLAY)
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(title_fg)
+                                .truncate()
+                                .child(primary_title),
                         )
-                        .when_some(status_pill, |row, pill| row.child(pill)),
-                )
-                .child(pill_btn(
-                    "home-primary-cta",
-                    cta_label,
-                    Some(cta_icon),
-                    42.0,
-                    cta_bg,
-                    cta_fg,
-                    None,
-                    cta_hover,
-                    cta_disabled,
-                    move |_, _, cx| {
-                        st_cta.update(cx, |s, cx| {
-                            if is_protected {
-                                s.disconnect(killswitch, cx);
-                            } else if is_locked {
-                                s.disconnect(false, cx);
-                            } else {
-                                s.quick_connect(cx);
-                            }
-                        });
-                    },
-                )),
-        );
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(12.0))
+                                .text_color(meta_fg)
+                                .truncate()
+                                .child(meta_line),
+                        ),
+                ),
+        )
+        .child(pill_btn_with_icon_color(
+            "home-primary-cta",
+            cta_label,
+            Some(cta_icon),
+            cta_icon_fg,
+            42.0,
+            cta_bg,
+            cta_fg,
+            cta_border,
+            cta_hover,
+            cta_disabled,
+            move |_, _, cx| {
+                st_cta.update(cx, |s, cx| {
+                    if is_protected {
+                        s.disconnect(killswitch, cx);
+                    } else if is_locked {
+                        s.disconnect(false, cx);
+                    } else {
+                        s.quick_connect(cx);
+                    }
+                });
+            },
+        ));
 
     div()
         .flex_1()

@@ -285,7 +285,6 @@ impl HadalAppView {
         let state = self.store.read(cx);
         let route = state.current_route();
         let daemon = &state.daemon;
-        let is_protected = daemon.status.state == TunnelState::Protected;
         let is_locked = daemon.status.state == TunnelState::KillswitchLocked;
         let (dot_col, pill_bg, pill_fg) = theme.tunnel_signal(daemon.reachable, daemon.status.state);
 
@@ -305,8 +304,6 @@ impl HadalAppView {
         let left_slot: AnyElement = if route == Route::Home {
             let mark_color = if is_locked {
                 theme.danger
-            } else if is_protected && !state.settings.matugen {
-                theme.ok
             } else {
                 theme.accent
             };
@@ -444,10 +441,10 @@ impl HadalAppView {
             .when(route == Route::Home, |bar| {
                 bar.child(icon_btn(
                     "top-gaming-btn",
-                    "zap",
+                    "gamepad-2",
                     34.0,
                     16.0,
-                    if on_gaming { theme.on_accent } else { theme.ok },
+                    if on_gaming { theme.on_accent } else { theme.accent },
                     Some(if on_gaming { theme.accent } else { theme.panel }),
                     theme.soft,
                     move |_, _, cx| {
@@ -809,6 +806,25 @@ pub fn pill_btn(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    pill_btn_with_icon_color(
+        id, label, icon, fg, height, bg, fg, border, hover_bg, disabled, on_click,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pill_btn_with_icon_color(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<&'static str>,
+    icon_color: Hsla,
+    height: f32,
+    bg: Hsla,
+    fg: Hsla,
+    border: Option<Hsla>,
+    hover_bg: Hsla,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let base = div()
         .id(id)
         .h(px(height))
@@ -824,7 +840,7 @@ pub fn pill_btn(
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .when_some(icon, |el, ico| el.child(hadal_icon(ico, 15.0, fg)))
+        .when_some(icon, |el, ico| el.child(hadal_icon(ico, 15.0, icon_color)))
         .child(label.into());
 
     if disabled {

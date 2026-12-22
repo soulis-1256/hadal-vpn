@@ -178,7 +178,7 @@ pub fn render_settings_view(
 
     if auto_enabled {
         startup = startup.child(setting_row(
-            Some("zap"),
+            Some("gamepad-2"),
             "Use Gaming Boost",
             "Scan & connect fastest route for favorite game.",
             m3_switch("set-auto-game-sw", auto_gaming, false, theme, move |_, _, cx| {
@@ -218,7 +218,7 @@ pub fn render_settings_view(
         ))
         .child(nav_row(
             "set-open-gaming",
-            "zap",
+            "gamepad-2",
             "Gaming Boost",
             gaming_summary,
             true,
