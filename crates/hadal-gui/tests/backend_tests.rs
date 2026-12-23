@@ -435,12 +435,16 @@ impl NotificationTransport for FakeNotifier {
 #[derive(Default)]
 struct FakePresenter {
     toggles: AtomicUsize,
+    unlock_requests: AtomicUsize,
     exits: AtomicUsize,
 }
 
 impl WindowPresenter for FakePresenter {
     fn toggle_main_window(&self, _click_hint: Option<(i32, i32)>) {
         self.toggles.fetch_add(1, Ordering::SeqCst);
+    }
+    fn request_killswitch_unlock(&self) {
+        self.unlock_requests.fetch_add(1, Ordering::SeqCst);
     }
     fn exit_app(&self) {
         self.exits.fetch_add(1, Ordering::SeqCst);
@@ -774,11 +778,12 @@ async fn settings_sync_split_tunnel_gaming_polling_and_tray_actions() {
         h.daemon.status.lock().unwrap().state,
         TunnelState::KillswitchLocked
     );
-    // Activating Disconnect/Unlock while KillswitchLocked unlocks cleanly -> Disconnected
+    // Unlocking from the tray requires confirmation in the popover.
     handle_tray_menu_action("disconnect", &h.ctrl, presenter.as_ref()).await;
+    assert_eq!(presenter.unlock_requests.load(Ordering::SeqCst), 1);
     assert_eq!(
         h.daemon.status.lock().unwrap().state,
-        TunnelState::Disconnected
+        TunnelState::KillswitchLocked
     );
     handle_tray_menu_action("quick_connect", &h.ctrl, presenter.as_ref()).await;
     handle_tray_menu_action("gaming_connect", &h.ctrl, presenter.as_ref()).await;
@@ -1068,4 +1073,669 @@ async fn auto_detect_gaming_scan_routes_live_match_and_respects_manual_override(
         h.daemon.scan_calls.lock().unwrap().last().unwrap().2.as_deref(),
         Some("18.197.42.10")
     );
+}
+
+// GPUI only records debug selectors in debug builds.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn appearance_controls_and_rail(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, Modifiers, VisualTestContext, px, size};
+    use hadal_core::Skin;
+    use hadal_gui_lib::{
+        store::{HadalStore, Route},
+        views::HadalAppView,
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let h = new_harness();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let store = cx.new(|_| {
+        let mut s = HadalStore::new(Arc::new(h.ctrl), rt.handle().clone(), tx);
+        s.logged_in = Some(true);
+        s.settings.skin = Skin::MaterialExpressive;
+        s.settings.matugen = true;
+        s.settings.dark_mode = false;
+        s.clusters = vec![
+            make_cluster("at-vie", "Vienna", "Austria", 14),
+            make_cluster("de-fra", "Frankfurt", "Germany", 28),
+            make_cluster("de-ber", "Berlin", "Germany", 22),
+        ];
+        s.gaming_report_key = Some(s.current_gaming_scan_key());
+        s.gaming_report = Some(sample_gaming_report());
+        s.route_stack.push(Route::Settings);
+        s
+    });
+    let handle = cx.open_window(
+        size(px(POPOVER_W as f32), px(POPOVER_H as f32)),
+        |window, cx| {
+            let view = cx.new(|cx| HadalAppView::new(store.clone(), window, cx));
+            hadal_gui_lib::windows::popover_root(view, window, cx)
+        },
+    );
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    view.run_until_parked();
+    let switch = view.debug_bounds("set-dark-sw").unwrap().center();
+    view.simulate_mouse_move(switch, None, Modifiers::default());
+    view.background_executor
+        .advance_clock(Duration::from_millis(650));
+    view.run_until_parked();
+    let tip = view
+        .debug_bounds("hadal-tooltip")
+        .expect("Dux switch tooltip on hover");
+    assert!(
+        tip.left() >= px(8.) && tip.right() <= px(POPOVER_W as f32 - 8.),
+        "{tip:?}"
+    );
+    assert!(tip.size.width <= px(280.));
+    view.simulate_click(switch, Modifiers::default());
+    view.run_until_parked();
+    store.read_with(cx, |s, _| {
+        assert!(s.settings.matugen);
+        assert!(!s.settings.dark_mode);
+    });
+    let click = |view: &mut VisualTestContext, name| {
+        let pt = view.debug_bounds(name).expect(name).center();
+        view.simulate_click(pt, Modifiers::default());
+        view.run_until_parked();
+    };
+    click(&mut view, "skin-dropdown");
+    click(&mut view, "Slipstream");
+    assert_eq!(
+        h.settings_split.settings.lock().unwrap().skin,
+        Skin::Slipstream
+    );
+    let dark_switch = view.debug_bounds("set-dark-sw").unwrap().center();
+    view.simulate_mouse_move(dark_switch, None, Modifiers::default());
+    view.background_executor
+        .advance_clock(Duration::from_millis(650));
+    view.run_until_parked();
+    assert!(view.debug_bounds("hadal-tooltip").is_some());
+    click(&mut view, "set-dark-sw");
+    store.read_with(cx, |s, _| {
+        assert!(s.theme().is_slipstream() && s.theme().dark);
+        assert!(!s.settings.dark_mode);
+    });
+    click(&mut view, "Home");
+    store.read_with(cx, |s, _| assert_eq!(s.current_route(), Route::Home));
+    let de = view.debug_bounds("country-Germany").unwrap();
+    let at = view.debug_bounds("country-Austria").unwrap();
+    assert!(
+        de.top() < at.top(),
+        "Boost result outranks the lower-load country"
+    );
+    assert!(view.debug_bounds("server-de-fra").is_none());
+    click(&mut view, "country-Germany");
+    let fra = view.debug_bounds("server-de-fra").unwrap();
+    let ber = view.debug_bounds("server-de-ber").unwrap();
+    assert!(
+        fra.top() < ber.top(),
+        "Boost also ranks cities within a country"
+    );
+    store.read_with(cx, |s, _| assert!(!s.tunnel_busy));
+    click(&mut view, "country-Germany");
+    assert!(view.debug_bounds("server-de-fra").is_none());
+    click(&mut view, "country-Austria");
+    store.update(cx, |s, cx| s.set_location_query("Frankfurt".into(), cx));
+    view.run_until_parked();
+    assert!(view.debug_bounds("server-de-fra").is_some());
+    assert!(view.debug_bounds("server-de-ber").is_none());
+    assert!(view.debug_bounds("country-Austria").is_none());
+    store.update(cx, |s, cx| s.set_location_query(String::new(), cx));
+    view.run_until_parked();
+    assert!(view.debug_bounds("server-de-fra").is_none());
+    assert!(view.debug_bounds("server-at-vie").is_some());
+    click(&mut view, "Low Load");
+    assert!(view.debug_bounds("country-Germany").is_none());
+    assert!(view.debug_bounds("server-at-vie").is_some());
+    click(&mut view, "Split Tunneling");
+    click(&mut view, "Gaming Boost");
+    store.read_with(cx, |s, _| {
+        assert_eq!(s.route_stack, [Route::Home, Route::Gaming])
+    });
+    click(&mut view, "Settings");
+    click(&mut view, "skin-dropdown");
+    click(&mut view, "Material Expressive");
+    store.read_with(cx, |s, _| {
+        assert_eq!(s.settings.skin, Skin::MaterialExpressive);
+        assert!(s.settings.matugen);
+        assert!(!s.settings.dark_mode);
+    });
+    store.update(cx, |s, cx| s.pop_to_home(cx));
+    view.run_until_parked();
+    store.read_with(cx, |s, _| assert!(s.country_is_open("Austria")));
+    click(&mut view, "country-Austria");
+    store.read_with(cx, |s, _| assert!(!s.country_is_open("Austria")));
+
+    // A locked fake daemon accepts a connection without starting the latency probe.
+    store.update(cx, |s, cx| {
+        s.daemon.reachable = true;
+        s.daemon.status.state = TunnelState::KillswitchLocked;
+        s.set_location_filter(hadal_gui_lib::store::NodeFilter::All, cx);
+        s.set_skin(Skin::Slipstream, cx);
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("server-at-vie").is_none());
+    click(&mut view, "country-Germany");
+    store.read_with(cx, |s, _| assert!(!s.tunnel_busy));
+    click(&mut view, "server-de-fra");
+    store.read_with(cx, |s, _| {
+        assert!(s.tunnel_busy);
+        assert_eq!(s.connecting_cluster_id.as_deref(), Some("de-fra"));
+    });
+}
+
+#[gpui::test]
+fn skin_preserves_material_preferences_across_network_updates(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use hadal_core::Skin;
+    use hadal_gui_lib::store::{AsyncUiEvent, HadalStore};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let h = new_harness();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(gpui_component::init);
+    let store = cx.new(|_| HadalStore::new(Arc::new(h.ctrl), rt.handle().clone(), tx));
+    store.update(cx, |s, cx| {
+        s.settings.skin = Skin::MaterialExpressive;
+        s.settings.matugen = true;
+        s.settings.dark_mode = false;
+        s.toggle_dark_mode(cx);
+        assert!(s.settings.matugen);
+        assert!(!s.settings.dark_mode);
+        let pending = s.settings.clone();
+        s.set_skin(Skin::Slipstream, cx);
+        s.apply_async_event(AsyncUiEvent::SettingsSaved(Ok(pending)), cx);
+        assert!(s.theme().is_slipstream() && s.theme().dark);
+        assert_eq!(s.controller.get_settings().skin, Skin::Slipstream);
+        s.toggle_matugen(cx);
+        assert_eq!(s.theme(), HadalTheme::slipstream());
+        s.toggle_dark_mode(cx);
+        assert!(!s.settings.dark_mode);
+        s.toggle_matugen(cx);
+        s.set_skin(Skin::MaterialExpressive, cx);
+        assert!(s.settings.matugen);
+        assert!(!s.settings.dark_mode);
+        s.toggle_matugen(cx);
+        s.toggle_dark_mode(cx);
+        assert!(s.settings.dark_mode);
+        assert_eq!(s.theme(), HadalTheme::dark());
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn home_actions_keep_the_lock_independent_of_the_tunnel(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, Modifiers, VisualTestContext, px, size};
+    use hadal_core::Skin;
+    use hadal_gui_lib::{
+        store::{AsyncUiEvent, HadalStore},
+        views::HadalAppView,
+    };
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let h = new_harness();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let store = cx.new(|_| {
+        let mut s = HadalStore::new(Arc::new(h.ctrl), rt.handle().clone(), tx);
+        s.logged_in = Some(true);
+        s.daemon.reachable = true;
+        s.daemon.status.state = TunnelState::KillswitchLocked;
+        s.daemon.status.killswitch = true;
+        s.clusters = h.account.clusters.lock().unwrap().clone();
+        s
+    });
+    let handle = cx.open_window(size(px(396.), px(560.)), |window, cx| {
+        let view = cx.new(|cx| HadalAppView::new(store.clone(), window, cx));
+        hadal_gui_lib::windows::popover_root(view, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let primary = "home-primary-cta";
+    let lock = "home-killswitch";
+    for skin in [Skin::MaterialExpressive, Skin::Slipstream] {
+        store.update(cx, |s, cx| {
+            s.set_skin(skin, cx);
+            s.open_route(hadal_gui_lib::store::Route::Settings, cx);
+        });
+        view.run_until_parked();
+        let switch = view.debug_bounds("set-ks-sw").unwrap().center();
+        view.simulate_click(switch, Modifiers::default());
+        view.run_until_parked();
+        assert!(view.debug_bounds("change-confirmation").is_some());
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert!(view.debug_bounds("change-confirmation").is_none());
+        view.simulate_click(switch, Modifiers::default());
+        view.run_until_parked();
+        assert!(view.debug_bounds("change-confirmation").is_some());
+        // A prompt describing the previous connection must not survive a transition.
+        store.update(cx, |s, cx| {
+            let mut env = s.daemon.clone();
+            env.reachable = false;
+            s.apply_async_event(AsyncUiEvent::DaemonStatus(env), cx);
+        });
+        view.run_until_parked();
+        assert!(view.debug_bounds("change-confirmation").is_none());
+        store.update(cx, |s, cx| {
+            assert!(s.killswitch_pending.is_none());
+            s.daemon.reachable = true;
+            s.pop_to_home(cx);
+        });
+
+        let locked = DaemonStatus {
+            state: TunnelState::KillswitchLocked,
+            killswitch: true,
+            interface: String::new(),
+            ..Default::default()
+        };
+        *h.daemon.status.lock().unwrap() = locked.clone();
+        h.settings_split.settings.lock().unwrap().killswitch = true;
+        store.update(cx, |s, cx| {
+            s.daemon.status = locked;
+            s.settings.killswitch = true;
+            s.set_skin(skin, cx);
+            cx.notify();
+        });
+        view.run_until_parked();
+        let main = view.debug_bounds(primary).unwrap();
+        let toggle = view.debug_bounds(lock).unwrap();
+        assert_eq!(main.top(), toggle.top());
+        assert!(main.right() < toggle.left() && toggle.right() <= px(396.));
+        let ratio = f32::from(main.size.width) / f32::from(main.size.width + toggle.size.width);
+        assert!((0.68..0.72).contains(&ratio));
+        assert_eq!(main.top() < px(150.), skin == Skin::Slipstream);
+
+        for (button, expected, enabled) in [
+            (primary, TunnelState::Protected, true),
+            (primary, TunnelState::KillswitchLocked, true),
+            (lock, TunnelState::Disconnected, false),
+            (primary, TunnelState::Protected, false),
+            (lock, TunnelState::Protected, true),
+            (lock, TunnelState::Protected, false),
+            (primary, TunnelState::Disconnected, false),
+            (lock, TunnelState::KillswitchLocked, true),
+        ] {
+            let pt = view.debug_bounds(button).expect(button).center();
+            view.simulate_click(pt, Modifiers::default());
+            view.run_until_parked();
+            if button == lock {
+                store.read_with(cx, |s, _| {
+                    assert!(s.killswitch_pending.is_none());
+                    assert_ne!(s.effective_killswitch_checked(), enabled);
+                });
+                let cancel = view.debug_bounds("change-cancel").unwrap().center();
+                view.simulate_click(cancel, Modifiers::default());
+                view.run_until_parked();
+                assert!(view.debug_bounds("change-confirmation").is_none());
+                assert_ne!(
+                    h.settings_split.settings.lock().unwrap().killswitch,
+                    enabled
+                );
+                view.simulate_click(pt, Modifiers::default());
+                view.run_until_parked();
+                let confirm = view.debug_bounds("change-confirm").unwrap().center();
+                view.simulate_click(confirm, Modifiers::default());
+                view.run_until_parked();
+            }
+            assert!(view.debug_bounds("change-confirmation").is_none());
+            store.read_with(cx, |s, _| {
+                assert_eq!(s.tunnel_busy, button == primary);
+                assert_eq!(s.killswitch_pending.is_some(), button == lock);
+                assert_eq!(s.effective_killswitch_checked(), enabled);
+            });
+            loop {
+                let event = rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                let done = matches!(
+                    event,
+                    AsyncUiEvent::TunnelDone { .. }
+                        | AsyncUiEvent::DisconnectDone { .. }
+                        | AsyncUiEvent::KillswitchDone { .. }
+                );
+                store.update(cx, |s, cx| s.apply_async_event(event, cx));
+                if done {
+                    break;
+                }
+            }
+            view.run_until_parked();
+            store.read_with(cx, |s, _| {
+                assert_eq!(s.daemon.status.state, expected);
+                assert_eq!(s.effective_killswitch_checked(), enabled);
+                assert!(!s.tunnel_busy && s.killswitch_pending.is_none());
+            });
+            assert_eq!(
+                h.settings_split.settings.lock().unwrap().killswitch,
+                enabled
+            );
+            assert!(view.debug_bounds(primary).is_some());
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn split_tunnel_scrolls_only_when_apps_overflow(cx: &mut gpui::TestAppContext) {
+    use gpui::{
+        AppContext, Modifiers, MouseButton, ScrollDelta, ScrollEvent, VisualTestContext, point, px,
+        size,
+    };
+    use hadal_core::Skin;
+    use hadal_gui_lib::{
+        store::{HadalStore, Route},
+        views::HadalAppView,
+    };
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let h = new_harness();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let store = cx.new(|_| {
+        let mut s = HadalStore::new(Arc::new(h.ctrl), rt.handle().clone(), tx);
+        s.logged_in = Some(true);
+        s.settings.split_tunnel.mode = SplitMode::Bypass;
+        s.route_stack.push(Route::SplitTunnel);
+        s
+    });
+    let handle = cx.open_window(size(px(396.), px(560.)), |window, cx| {
+        let view = cx.new(|cx| HadalAppView::new(store.clone(), window, cx));
+        hadal_gui_lib::windows::popover_root(view, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let scroll = store.read_with(cx, |s, _| s.scrolls.split_tunnel.handle.clone());
+    for skin in [Skin::MaterialExpressive, Skin::Slipstream] {
+        for scale in [1., 1.1, 1.2, 1.25, 4. / 3., 1.5, 1.6, 1.75, 2., 2.5] {
+            view.update(|window, _| window.set_scale_factor(scale));
+            for count in [5, 12, 5] {
+                store.update(cx, |s, cx| {
+                    s.settings.skin = skin;
+                    s.settings.split_tunnel.bypass_apps =
+                        (0..count).map(|i| format!("test-app-{i}")).collect();
+                    cx.notify();
+                });
+                view.run_until_parked();
+                let policy = view.debug_bounds("split-policy").unwrap();
+                let add = view.debug_bounds("split-add").unwrap();
+                assert!(policy.bottom() < scroll.bounds().top());
+                assert!(scroll.bounds().bottom() < add.top());
+                assert!(add.bottom() < px(560.));
+                view.simulate_event(ScrollEvent {
+                    position: scroll.bounds().center(),
+                    delta: ScrollDelta::Lines(point(0., -3.)),
+                    ..Default::default()
+                });
+                view.run_until_parked();
+                assert_eq!(view.debug_bounds("split-policy"), Some(policy));
+                assert_eq!(view.debug_bounds("split-add"), Some(add));
+                if count == 5 {
+                    let center = scroll.bounds().center();
+                    view.simulate_mouse_down(center, MouseButton::Middle, Modifiers::default());
+                    view.simulate_mouse_up(center, MouseButton::Middle, Modifiers::default());
+                    view.run_until_parked();
+                    assert!(view.debug_bounds("middle-scroll-anchor").is_none());
+                    assert_eq!(scroll.max_offset().y, px(0.), "{skin:?} at {scale}×");
+                    assert_eq!(scroll.offset().y, px(0.));
+                } else {
+                    assert!(scroll.max_offset().y > px(0.));
+                    assert!(scroll.offset().y < px(0.));
+                    let bounds = scroll.bounds();
+                    let x = bounds.right() - px(7.);
+                    let end = point(x, bounds.bottom() - px(12.));
+                    let start = point(x, bounds.top());
+                    let mods = Modifiers::default();
+                    view.simulate_click(end, mods);
+                    view.run_until_parked();
+                    assert!((scroll.offset().y + scroll.max_offset().y).abs() < px(0.01));
+                    view.simulate_mouse_down(end, MouseButton::Left, mods);
+                    view.simulate_mouse_move(start, Some(MouseButton::Left), mods);
+                    view.simulate_mouse_up(start, MouseButton::Left, mods);
+                    view.run_until_parked();
+                    assert_eq!(scroll.offset().y, px(0.));
+                    assert_eq!(view.debug_bounds("split-add"), Some(add));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn split_mode_requires_confirmation_in_both_skins(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, Modifiers, VisualTestContext, px, size};
+    use hadal_core::Skin;
+    use hadal_gui_lib::{
+        store::{AsyncUiEvent, HadalStore, Route},
+        views::HadalAppView,
+    };
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let h = new_harness();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let store = cx.new(|_| {
+        let mut s = HadalStore::new(Arc::new(h.ctrl), rt.handle().clone(), tx);
+        s.logged_in = Some(true);
+        s.route_stack.push(Route::SplitTunnel);
+        s
+    });
+    let handle = cx.open_window(size(px(396.), px(560.)), |window, cx| {
+        let view = cx.new(|cx| HadalAppView::new(store.clone(), window, cx));
+        hadal_gui_lib::windows::popover_root(view, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let click = |view: &mut VisualTestContext, name| {
+        let pt = view.debug_bounds(name).expect(name).center();
+        view.simulate_click(pt, Modifiers::default());
+        view.run_until_parked();
+    };
+    let request_count = || {
+        h.daemon
+            .sent_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r, DaemonRequest::UpdateSplitTunnel(_)))
+            .count()
+    };
+    let mut current = SplitMode::Bypass;
+    for skin in [Skin::MaterialExpressive, Skin::Slipstream] {
+        store.update(cx, |s, cx| {
+            s.settings.skin = skin;
+            cx.notify();
+        });
+        view.run_until_parked();
+        click(&mut view, "Bypass VPN");
+        assert!(view.debug_bounds("change-confirmation").is_none());
+        for (label, mode) in [
+            ("Route via VPN", SplitMode::OnlyVpn),
+            ("Off", SplitMode::Off),
+            ("Bypass VPN", SplitMode::Bypass),
+        ] {
+            let before = request_count();
+            click(&mut view, label);
+            assert!(view.debug_bounds("change-confirmation").is_some());
+            view.simulate_keystrokes("escape");
+            view.run_until_parked();
+            assert!(view.debug_bounds("change-confirmation").is_none());
+            click(&mut view, label);
+            click(&mut view, "change-cancel");
+            assert!(view.debug_bounds("change-confirmation").is_none());
+            click(&mut view, label);
+            store.read_with(cx, |s, _| {
+                assert_eq!(s.settings.split_tunnel.mode, current);
+                assert_eq!(s.controller.get_settings().split_tunnel.mode, current);
+            });
+            assert_eq!(request_count(), before);
+            click(&mut view, "change-confirm");
+            assert!(view.debug_bounds("change-confirmation").is_none());
+            loop {
+                let event = rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                let saved = matches!(event, AsyncUiEvent::SettingsSaved(_));
+                store.update(cx, |s, cx| s.apply_async_event(event, cx));
+                if saved {
+                    break;
+                }
+            }
+            view.run_until_parked();
+            assert_eq!(request_count(), before + 1);
+            store.read_with(cx, |s, _| {
+                assert_eq!(s.settings.split_tunnel.mode, mode);
+                assert_eq!(s.controller.get_settings().split_tunnel.mode, mode);
+            });
+            current = mode;
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn middle_scroll_moves_only_the_target_and_consumes_the_stop_click(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, Modifiers, MouseButton, VisualTestContext, point, px, size};
+    use hadal_core::Skin;
+    use hadal_gui_lib::{store::HadalStore, views::HadalAppView};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let h = new_harness();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let store = cx.new(|_| {
+        let mut s = HadalStore::new(Arc::new(h.ctrl), rt.handle().clone(), tx);
+        s.logged_in = Some(true);
+        s.daemon.reachable = true;
+        s.daemon.status.state = TunnelState::KillswitchLocked;
+        s.daemon.status.killswitch = true;
+        s.settings.matugen = false;
+        s
+    });
+    let handle = cx.open_window(size(px(396.), px(560.)), |window, cx| {
+        let view = cx.new(|cx| HadalAppView::new(store.clone(), window, cx));
+        hadal_gui_lib::windows::popover_root(view, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    let mods = Modifiers::default();
+    let middle = MouseButton::Middle;
+    let tick = |view: &mut VisualTestContext| {
+        view.run_until_parked();
+        view.background_executor
+            .advance_clock(Duration::from_millis(32));
+        view.run_until_parked();
+    };
+    for (skin, dark) in [
+        (Skin::MaterialExpressive, false),
+        (Skin::MaterialExpressive, true),
+        (Skin::Slipstream, true),
+    ] {
+        store.update(cx, |s, cx| {
+            s.set_skin(skin, cx);
+            s.settings.dark_mode = dark;
+            s.clusters = (0..35)
+                .map(|i| make_cluster(&format!("id{i}"), "City", &format!("Country {i}"), 20))
+                .collect();
+            cx.notify();
+        });
+        view.run_until_parked();
+        let scroll = store.read_with(cx, |s, _| s.scrolls.home.handle.clone());
+        scroll.set_offset(point(px(0.), px(0.)));
+        let anchor = scroll.bounds().center();
+        let down = anchor + point(px(0.), px(95.));
+        let up = anchor - point(px(0.), px(95.));
+        let lock = view.debug_bounds("home-killswitch").unwrap();
+        view.simulate_mouse_down(anchor, middle, mods);
+        view.simulate_mouse_up(anchor, middle, mods);
+        tick(&mut view);
+        assert!(view.debug_bounds("middle-scroll-anchor").is_some());
+        assert!(view.debug_bounds("middle-scroll-top").is_some());
+        assert!(view.debug_bounds("middle-scroll-bottom").is_none());
+        let initial = scroll.offset().y;
+        view.simulate_mouse_move(down, None, mods);
+        tick(&mut view);
+        let moved = scroll.offset().y;
+        assert!(view.debug_bounds("middle-scroll-top").is_none());
+        assert!(view.debug_bounds("middle-scroll-bottom").is_none());
+        assert!(moved < initial, "{skin:?} {moved:?} {initial:?}");
+        tick(&mut view);
+        assert!(scroll.offset().y < moved);
+        view.simulate_mouse_move(anchor, None, mods);
+        let paused = scroll.offset().y;
+        tick(&mut view);
+        assert_eq!(scroll.offset().y, paused);
+        view.simulate_mouse_move(up, None, mods);
+        tick(&mut view);
+        assert!(scroll.offset().y > paused);
+        view.simulate_click(lock.center(), mods);
+        tick(&mut view);
+        assert!(view.debug_bounds("middle-scroll-anchor").is_none());
+        assert!(view.debug_bounds("change-confirmation").is_none());
+        assert_eq!(view.debug_bounds("home-killswitch"), Some(lock));
+        view.simulate_mouse_down(anchor, middle, mods);
+        view.run_until_parked();
+        view.simulate_mouse_move(down, middle, mods);
+        tick(&mut view);
+        let held = scroll.offset().y;
+        view.simulate_mouse_up(down, middle, mods);
+        tick(&mut view);
+        assert_eq!(scroll.offset().y, held);
+        assert!(view.debug_bounds("middle-scroll-anchor").is_none());
+
+        // Wayland can deliver the release outside the surface before pointer leave.
+        let outside = point(px(420.), down.y);
+        view.simulate_mouse_down(anchor, middle, mods);
+        view.run_until_parked();
+        view.simulate_mouse_move(down, middle, mods);
+        tick(&mut view);
+        assert!(scroll.offset().y < held);
+        view.simulate_mouse_move(outside, middle, mods);
+        view.simulate_mouse_up(outside, middle, mods);
+        let released = scroll.offset().y;
+        tick(&mut view);
+        assert_eq!(scroll.offset().y, released);
+        assert!(view.debug_bounds("middle-scroll-anchor").is_none());
+        view.simulate_mouse_move(anchor, None, mods);
+        tick(&mut view);
+        assert_eq!(scroll.offset().y, released);
+
+        view.simulate_mouse_down(anchor, middle, mods);
+        view.simulate_mouse_up(anchor, middle, mods);
+        view.run_until_parked();
+        // Start within one tick of the bottom and reverse without restarting the gesture.
+        scroll.set_offset(point(px(0.), -scroll.max_offset().y + px(1.)));
+        view.simulate_mouse_move(down, None, mods);
+        tick(&mut view);
+        assert!(view.debug_bounds("middle-scroll-bottom").is_some());
+        assert!(view.debug_bounds("middle-scroll-top").is_none());
+        view.simulate_mouse_move(up, None, mods);
+        tick(&mut view);
+        assert!(view.debug_bounds("middle-scroll-bottom").is_none());
+        scroll.set_offset(point(px(0.), -px(1.)));
+        tick(&mut view);
+        assert!(view.debug_bounds("middle-scroll-top").is_some());
+        assert!(view.debug_bounds("middle-scroll-bottom").is_none());
+        view.simulate_keystrokes("escape");
+        tick(&mut view);
+        assert!(view.debug_bounds("middle-scroll-anchor").is_none());
+        assert!(store.read_with(cx, |s, _| s.expanded_countries.is_empty()));
+    }
 }

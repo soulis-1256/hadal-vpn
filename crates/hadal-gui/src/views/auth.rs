@@ -5,7 +5,7 @@ use gpui::{
 use hadal_core::TunnelState;
 
 use crate::store::HadalStore;
-use crate::theme::{FONT_DISPLAY, FONT_MONO, HadalTheme};
+use crate::theme::{FONT_MONO, HadalTheme};
 use crate::views::{hadal_mark, icon_btn, pill_btn};
 use crate::windows::WindowController;
 
@@ -46,7 +46,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                 .child(hadal_mark(26.0, theme.accent))
                 .child(
                     div()
-                        .font_family(FONT_DISPLAY)
+                        .font_family(theme.font())
                         .text_size(px(19.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.ink)
@@ -54,6 +54,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                 ),
         )
         .child(icon_btn(
+            theme,
             "auth-min-btn",
             "minus",
             34.0,
@@ -71,7 +72,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
     let code_box = div()
         .w_full()
         .p(px(16.0))
-        .rounded(px(18.0))
+        .rounded(theme.radius(18.0))
         .bg(theme.surface)
         .border_1()
         .border_color(theme.line)
@@ -93,6 +94,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                         .child("LOGIN CODE"),
                 )
                 .child(pill_btn(
+                    theme,
                     "auth-refresh-code",
                     if busy { "Wait…" } else { "New" },
                     Some("sync"),
@@ -132,7 +134,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
     let card = div()
         .w_full()
         .p(px(16.0))
-        .rounded(px(22.0))
+        .rounded(theme.radius(22.0))
         .bg(theme.panel)
         .border_1()
         .border_color(theme.line.opacity(0.65))
@@ -146,7 +148,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                 .gap(px(3.0))
                 .child(
                     div()
-                        .font_family(FONT_DISPLAY)
+                        .font_family(theme.font())
                         .text_size(px(18.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.ink)
@@ -167,6 +169,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                 .flex_row()
                 .gap(px(8.0))
                 .child(div().flex_1().child(pill_btn(
+                    theme,
                     "auth-open-web",
                     "Open Web",
                     Some("external-link"),
@@ -181,6 +184,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                     },
                 )))
                 .child(div().flex_1().child(pill_btn(
+                    theme,
                     "auth-copy-code",
                     if copied { "Copied!" } else { "Copy Code" },
                     Some(if copied { "check" } else { "copy" }),
@@ -216,7 +220,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                             .w_full()
                             .px(px(13.0))
                             .py(px(10.0))
-                            .rounded(px(14.0))
+                            .rounded(theme.radius(14.0))
                             .bg(theme.danger_bg)
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
@@ -230,7 +234,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                         div()
                             .w_full()
                             .p(px(13.0))
-                            .rounded(px(16.0))
+                            .rounded(theme.radius(16.0))
                             .bg(theme.danger_bg)
                             .flex()
                             .flex_col()
@@ -255,6 +259,7 @@ pub fn render_auth_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &App
                                     ),
                             )
                             .child(pill_btn(
+                                theme,
                                 "auth-unlock-ks",
                                 if unlock_busy {
                                     "Unlocking…"

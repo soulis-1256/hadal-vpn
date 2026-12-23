@@ -3,7 +3,7 @@ use gpui::{
     ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
     px,
 };
-use hadal_core::{AutoConnectMode, SplitMode};
+use hadal_core::{AutoConnectMode, Skin, SplitMode};
 
 use crate::store::{HadalStore, Route, set_auto_connect_enabled};
 use crate::theme::{FONT_MONO, HadalTheme};
@@ -17,6 +17,73 @@ use crate::views::{
 enum RowCorners {
     Top,
     Bottom,
+}
+
+fn skin_dropdown(store: &Entity<HadalStore>, theme: HadalTheme) -> AnyElement {
+    use gpui_component::{
+        button::{Button, ButtonVariants},
+        popover::Popover,
+    };
+
+    let label = |skin| match skin {
+        Skin::MaterialExpressive => "Material Expressive",
+        Skin::Slipstream => "Slipstream",
+    };
+    let store = store.clone();
+    Popover::new("skin-picker")
+        .anchor(gpui::Anchor::TopRight)
+        .trigger(
+            Button::new("skin-trigger")
+                .ghost()
+                .debug_selector(|| "skin-dropdown".into())
+                .rounded(theme.radius(12.))
+                .bg(theme.soft)
+                .text_color(theme.ink)
+                .child(
+                    div()
+                        .text_size(px(if theme.is_slipstream() { 16. } else { 14. }))
+                        .child(label(theme.skin)),
+                )
+                .child(hadal_icon("down", 15., theme.muted)),
+        )
+        .p(px(4.))
+        .w(px(213.))
+        .rounded(theme.radius(14.))
+        .bg(theme.panel)
+        .border_color(theme.line)
+        .content(move |_, _, cx| {
+            let mut list = div().flex().flex_col().font_family(theme.font());
+            for skin in [Skin::MaterialExpressive, Skin::Slipstream] {
+                let st = store.clone();
+                let selected = theme.skin == skin;
+                list = list.child(
+                    div()
+                        .id(("skin", skin as usize))
+                        .aria_selected(selected)
+                        .debug_selector(|| label(skin).into())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.))
+                        .h(px(36.))
+                        .rounded(theme.radius(10.))
+                        .text_size(px(if theme.is_slipstream() { 17. } else { 14. }))
+                        .text_color(theme.ink)
+                        .cursor_pointer()
+                        .hover(move |el| el.bg(theme.soft))
+                        .child(label(skin))
+                        .when(selected, |el| {
+                            el.child(hadal_icon("check", 16., theme.accent))
+                        })
+                        .on_click(cx.listener(move |popup, _, window, cx| {
+                            popup.dismiss(window, cx);
+                            st.update(cx, |s, cx| s.set_skin(skin, cx));
+                        })),
+                );
+            }
+            list
+        })
+        .into_any_element()
 }
 
 /// Material 3 Expressive Settings view modeled directly after LightNote's settings panel.
@@ -52,7 +119,10 @@ pub fn render_settings_view(
             }
             SplitMode::OnlyVpn => {
                 let n = st.apps_for_mode(SplitMode::OnlyVpn).len();
-                format!("Route via VPN · {n} {}", if n == 1 { "app" } else { "apps" })
+                format!(
+                    "Route via VPN · {n} {}",
+                    if n == 1 { "app" } else { "apps" }
+                )
             }
         }
     };
@@ -64,15 +134,39 @@ pub fn render_settings_view(
     // 1. Appearance (LightNote sibling: Dark mode + Dux Matugen)
     let st_dark = store.clone();
     let st_matugen = store.clone();
-    let appearance = settings_segment(theme)
+    let dark_hint = if theme.is_slipstream() {
+        Some("Slipstream only supports dark mode. Switch to Material Expressive for light mode.")
+    } else {
+        matugen.then_some("Managed by Dux Matugen — turn it off to switch manually")
+    };
+    let appearance = super::switch_group(theme)
+        .child(setting_row(
+            Some("palette"),
+            "Skin",
+            "",
+            skin_dropdown(store, *theme),
+            false,
+            theme,
+        ))
         .child(setting_row(
             Some(if is_dark { "moon" } else { "sun" }),
             "Dark mode",
-            "Use a dark color scheme.",
-            m3_switch("set-dark-sw", is_dark, false, theme, move |_, _, cx| {
-                st_dark.update(cx, HadalStore::toggle_dark_mode);
-            }),
-            false,
+            if theme.is_slipstream() {
+                "Always on in Slipstream."
+            } else if matugen {
+                "Following Dux Matugen desktop theme."
+            } else {
+                "Use a dark color scheme."
+            },
+            super::switch(
+                "set-dark-sw",
+                is_dark,
+                false,
+                theme,
+                dark_hint,
+                move |_, _, cx| st_dark.update(cx, HadalStore::toggle_dark_mode),
+            ),
+            true,
             theme,
         ))
         .child(setting_row(
@@ -91,14 +185,19 @@ pub fn render_settings_view(
     let st_ipv6 = store.clone();
     let st_lan = store.clone();
     let st_mtu = store.clone();
-    let mut protection = settings_segment(theme)
+    let mut protection = super::switch_group(theme)
         .child(setting_row(
             Some("shield"),
             "Killswitch + DNS Lock",
             "Block non-VPN traffic & lock DNS.",
-            m3_switch("set-ks-sw", ks_checked, true, theme, move |_, _, cx| {
-                st_ks.update(cx, |s, cx| s.toggle_killswitch(!ks_checked, cx));
-            }),
+            super::switch(
+                "set-ks-sw",
+                ks_checked,
+                true,
+                theme,
+                state.home_actions_disabled().then_some("Waiting for the VPN service."),
+                move |_, _, cx| st_ks.update(cx, HadalStore::request_killswitch_change),
+            ),
             false,
             theme,
         ))
@@ -159,7 +258,7 @@ pub fn render_settings_view(
     let st_auto_gaming = store.clone();
     let auto_enabled = auto_connect != AutoConnectMode::Off;
     let auto_gaming = auto_connect == AutoConnectMode::GamingBest;
-    let mut startup = settings_segment(theme).child(setting_row(
+    let mut startup = super::switch_group(theme).child(setting_row(
         Some("power"),
         "Connect on Startup",
         if auto_gaming {
@@ -254,6 +353,7 @@ pub fn render_settings_view(
                     .flex_row()
                     .gap(px(8.0))
                     .child(div().flex_1().child(pill_btn(
+                        theme,
                         "set-sign-out",
                         "Sign Out",
                         Some("log-out"),
@@ -268,6 +368,7 @@ pub fn render_settings_view(
                         },
                     )))
                     .child(div().flex_1().child(pill_btn(
+                        theme,
                         "set-quit-app",
                         "Quit App",
                         Some("power"),
@@ -312,7 +413,7 @@ pub fn render_settings_view(
                 div()
                     .w(px(30.0))
                     .h(px(30.0))
-                    .rounded(px(10.0))
+                    .rounded(theme.radius(10.0))
                     .bg(theme.soft)
                     .flex_none()
                     .flex()
@@ -343,9 +444,9 @@ pub fn render_settings_view(
                     ),
             )
             .child(hadal_icon("right", 15.0, theme.muted)),
-        18.0,
-        13.0,
-        10.0,
+        theme.radius(18.0).into(),
+        theme.radius(13.0).into(),
+        theme.radius(10.0).into(),
     );
 
     let body = div()
@@ -369,7 +470,7 @@ pub fn render_settings_view(
         .px(px(14.0))
         .pt(px(12.0))
         .child(body)
-        .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.settings))
+        .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.settings, theme))
         .into_any_element()
 }
 
@@ -390,9 +491,15 @@ fn nav_row(
         .w_full()
         .px(px(13.0))
         .py(px(11.0))
-        .when(matches!(corners, RowCorners::Top), |el| el.rounded_t(px(17.0)))
-        .when(matches!(corners, RowCorners::Bottom), |el| el.rounded_b(px(17.0)))
-        .when(divider, |el| el.border_t_1().border_color(theme.line.opacity(0.65)))
+        .when(matches!(corners, RowCorners::Top), |el| {
+            el.rounded_t(theme.radius(17.0))
+        })
+        .when(matches!(corners, RowCorners::Bottom), |el| {
+            el.rounded_b(theme.radius(17.0))
+        })
+        .when(divider, |el| {
+            el.border_t_1().border_color(theme.line.opacity(0.65))
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -408,7 +515,7 @@ fn nav_row(
             div()
                 .w(px(30.0))
                 .h(px(30.0))
-                .rounded(px(10.0))
+                .rounded(theme.radius(10.0))
                 .bg(theme.soft)
                 .flex_none()
                 .flex()

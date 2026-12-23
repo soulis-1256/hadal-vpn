@@ -10,6 +10,9 @@ and icon assets under the terms below.
 
 ## Bundled Fonts (`OFL-1.1`)
 
+- **Barlow Condensed** (`crates/hadal-gui/assets/fonts/` and outlined navigation labels in `crates/hadal-gui/assets/rail/`)
+  - Copyright: Copyright (c) 2017 The Barlow Project Authors
+  - License: SIL Open Font License 1.1 (`OFL-1.1`, full text in `crates/hadal-gui/assets/fonts/OFL-BarlowCondensed.txt`)
 - **Plus Jakarta Sans** and **JetBrains Mono** (`crates/hadal-gui/assets/fonts/`)
   - License: SIL Open Font License 1.1 (`OFL-1.1`, full texts in `crates/hadal-gui/assets/fonts/OFL-PlusJakartaSans.txt` and `OFL-JetBrainsMono.txt`)
 

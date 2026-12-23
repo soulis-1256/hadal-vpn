@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -7,7 +9,10 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use gpui_component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
+
 use crate::store::RetainedScroll;
+use crate::theme::HadalTheme;
 
 const WHEEL_SPRING: SpringConfig = SpringConfig::new(1600.0, 80.0, 1.0);
 pub(super) const SHAPE_SPRING: SpringConfig = SpringConfig::new(1024.0, 64.0, 1.0);
@@ -177,36 +182,126 @@ impl RenderOnce for ExpressiveButton {
     }
 }
 
-/// Material 3 Expressive spring wheel scroll container (lifted from LightNote).
+// The thumb occupies the existing right gutter. GPUI omits it when the content fits.
+fn scrollbar(
+    handle: &(impl ScrollbarHandle + Clone),
+    id: impl Into<ElementId>,
+    theme: &HadalTheme,
+) -> Scrollbar {
+    Scrollbar::vertical(handle)
+        .id(id)
+        .mode(ScrollbarMode::Always)
+        .styles(|s| {
+            s.track(|t| {
+                t.width(px(14.))
+                    .bg(gpui::transparent_black())
+                    .border_color(gpui::transparent_black())
+            })
+            .thumb(|t| {
+                t.bg(theme.accent.opacity(0.65))
+                    .width(px(4.))
+                    .inset(px(5.))
+                    .radius(theme.radius(4.))
+                    .min_length(px(32.))
+            })
+            .thumb_hover(|t| t.bg(theme.accent).width(px(6.)))
+            .thumb_active(|t| t.bg(theme.accent_hover).width(px(7.)))
+        })
+}
+
+pub(super) fn scroll_frame(
+    pane: impl IntoElement,
+    handle: &(impl ScrollbarHandle + Clone),
+    id: impl Into<ElementId>,
+    theme: &HadalTheme,
+) -> Div {
+    let frame = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(pane)
+        .child(scrollbar(handle, id, theme));
+    super::autoscroll::enable(frame, handle)
+}
+
 #[derive(IntoElement)]
 pub(super) struct SmoothScroll {
     pane: Stateful<Div>,
-    handle: ScrollHandle,
-    epoch: usize,
+    retained: Option<RetainedScroll>,
+    theme: HadalTheme,
 }
 
 impl SmoothScroll {
-    pub(super) fn retained(pane: Stateful<Div>, scroll: &RetainedScroll) -> Self {
+    pub(super) fn retained(
+        pane: Stateful<Div>,
+        scroll: &RetainedScroll,
+        theme: &HadalTheme,
+    ) -> Self {
         Self {
             pane,
-            handle: scroll.handle.clone(),
-            epoch: scroll.epoch,
+            retained: Some(scroll.clone()),
+            theme: *theme,
+        }
+    }
+
+    pub(super) fn compact(pane: Stateful<Div>, theme: &HadalTheme) -> Self {
+        Self {
+            pane,
+            retained: None,
+            theme: *theme,
         }
     }
 }
 
-#[derive(Default)]
+#[derive(Clone)]
 struct Wheel {
-    target: Option<Pixels>,
+    handle: ScrollHandle,
+    target: Rc<Cell<Option<Pixels>>>,
+}
+
+impl ScrollbarHandle for Wheel {
+    fn viewport_bounds(&self) -> gpui::Bounds<Pixels> {
+        self.handle.bounds()
+    }
+
+    fn content_size(&self) -> gpui::Size<Pixels> {
+        self.handle.content_size()
+    }
+
+    fn offset(&self) -> gpui::Point<Pixels> {
+        self.handle.offset()
+    }
+
+    fn set_offset(&self, offset: gpui::Point<Pixels>) {
+        // A track click or drag supersedes any in-flight wheel animation.
+        self.target.set(None);
+        self.handle.set_offset(offset);
+    }
 }
 
 impl RenderOnce for SmoothScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = Element::id(&self.pane).unwrap_or_else(|| ElementId::from("scroll"));
-        let wheel_key = (id, format!("e{}", self.epoch));
-        let wheel = window.use_keyed_state(wheel_key, cx, |_, _| Wheel::default());
-        let handle = self.handle;
-        let target = wheel.read(cx).target;
+        let bar_id = (id.clone(), "scrollbar");
+        let Some(scroll) = self.retained else {
+            let state = window.use_keyed_state((id, "offset"), cx, |_, _| ScrollHandle::new());
+            let handle = state.read(cx);
+            let frame = div()
+                .relative()
+                .child(self.pane.track_scroll(handle))
+                .child(scrollbar(handle, bar_id, &self.theme));
+            return super::autoscroll::enable(frame, handle);
+        };
+        let wheel_key = (id, format!("e{}", scroll.epoch));
+        let wheel = window.use_keyed_state(wheel_key, cx, |_, _| Wheel {
+            handle: scroll.handle,
+            target: Rc::default(),
+        });
+        let direct = wheel.read(cx).clone();
+        let handle = direct.handle.clone();
+        let target = direct.target.get();
         let playback = if target.is_some() {
             SpringPlayback::Running
         } else {
@@ -219,7 +314,7 @@ impl RenderOnce for SmoothScroll {
         } else {
             raw_y.min(px(0.0))
         };
-        self.pane.track_scroll(&handle).with_spring(
+        let pane = self.pane.track_scroll(&handle).with_spring(
             ("wheel", wheel.entity_id()),
             SpringAnimation::new(WHEEL_SPRING)
                 .to(y)
@@ -233,18 +328,19 @@ impl RenderOnce for SmoothScroll {
                     let delta = handle.offset().y - visible.y;
                     wheel.update(cx, |wheel, cx| {
                         if event.delta.precise() || cx.reduce_motion() {
-                            wheel.target = None;
+                            wheel.target.set(None);
                         } else {
                             let min = -handle.max_offset().y;
-                            let from = wheel.target.unwrap_or(visible.y).clamp(min, px(0.0));
-                            wheel.target = Some((from + delta).clamp(min, px(0.0)));
+                            let from = wheel.target.get().unwrap_or(visible.y).clamp(min, px(0.0));
+                            wheel.target.set(Some((from + delta).clamp(min, px(0.0))));
                             handle.set_offset(visible);
                         }
                         cx.notify();
                     });
                 })
             },
-        )
+        );
+        scroll_frame(pane, &direct, bar_id, &self.theme)
     }
 }
 

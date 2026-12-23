@@ -403,5 +403,6 @@ pub trait TrayUpdater: Send + Sync {
 /// Window visibility & app lifecycle presenter used by tray menu handlers.
 pub trait WindowPresenter: Send + Sync {
     fn toggle_main_window(&self, click_hint: Option<(i32, i32)>);
+    fn request_killswitch_unlock(&self);
     fn exit_app(&self);
 }

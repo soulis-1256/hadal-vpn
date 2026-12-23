@@ -18,7 +18,7 @@ pub use client::{
 pub use config::{
     daemon_socket_path, default_tunnel_dns, endpoint_for_domain, load_settings, load_settings_from,
     save_settings, save_settings_to, settings_path, settings_path_in, hadal_config_dir,
-    split_host_port_u16, AppSettings, AutoConnectMode, FileSettingsStore, SettingsStore,
+    split_host_port_u16, AppSettings, AutoConnectMode, FileSettingsStore, SettingsStore, Skin,
     DEFAULT_SOCKET_PATH, DEFAULT_WG_IFACE, DEFAULT_WG_PORT,
 };
 pub use error::{Result, HadalError};

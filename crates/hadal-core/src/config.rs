@@ -43,6 +43,15 @@ pub enum AutoConnectMode {
     GamingBest,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Skin {
+    #[default]
+    Slipstream,
+    #[serde(other)]
+    MaterialExpressive,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -57,8 +66,16 @@ pub struct AppSettings {
     pub favorite_game_region: String,
     pub game_only_routing: bool,
     pub last_cluster_id: Option<String>,
+    #[serde(default = "legacy_skin")]
+    pub skin: Skin,
     pub dark_mode: bool,
     pub matugen: bool,
+}
+
+// Existing settings from before the skin picker used Material. A missing
+// file goes through AppSettings::default instead and starts in Slipstream.
+fn legacy_skin() -> Skin {
+    Skin::MaterialExpressive
 }
 
 impl Default for AppSettings {
@@ -75,6 +92,7 @@ impl Default for AppSettings {
             favorite_game_region: "eu-de".to_string(),
             game_only_routing: false,
             last_cluster_id: None,
+            skin: Skin::default(),
             dark_mode: true,
             matugen: false,
         }

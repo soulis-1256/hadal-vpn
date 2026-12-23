@@ -1,6 +1,6 @@
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{
-    App, AppContext, Bounds, Entity, Global, Pixels, Point, Size, TitlebarOptions,
+    App, AppContext, Bounds, Entity, Global, Pixels, Point, Size, Styled, TitlebarOptions,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowKind,
     WindowOptions, px, size,
 };
@@ -15,6 +15,38 @@ use crate::views::HadalAppView;
 
 pub const POPOVER_WIDTH: f32 = POPOVER_W as f32;
 pub const POPOVER_HEIGHT: f32 = POPOVER_H as f32;
+
+fn popover_size() -> Size<Pixels> {
+    size(px(POPOVER_WIDTH), px(POPOVER_HEIGHT))
+}
+
+/// Let the active skin paint the entire silhouette, including transparent corners.
+pub fn popover_root(
+    view: Entity<HadalAppView>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Root>,
+) -> Root {
+    // Some compositors send resize events even for non-resizable surfaces.
+    let hyprland = is_hyprland();
+    let mut _correction = None;
+    cx.observe_window_bounds(window, move |_, window, cx| {
+        if window.viewport_size() != popover_size() {
+            window.resize(popover_size());
+            if hyprland {
+                // Debounce drag events and cancel pending work on close.
+                let delay = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_millis(40));
+                _correction = Some(cx.background_executor().spawn(async move {
+                    delay.await;
+                    crate::hyprland::restore_popover_size();
+                }));
+            }
+        }
+    })
+    .detach();
+    Root::new(view, window, cx).bg(gpui::transparent_black())
+}
 
 /// Global single-window controller for Hadal VPN's native GPUI tray popover.
 pub struct WindowController {
@@ -52,6 +84,7 @@ impl WindowController {
             let ctrl = cx.global_mut::<Self>();
             ctrl.transition_seq = ctrl.transition_seq.wrapping_add(1);
             ctrl.active_window = None;
+            ctrl.store.clone().update(cx, HadalStore::cancel_confirmation);
         }
     }
 
@@ -73,6 +106,7 @@ impl WindowController {
             let ctrl = cx.global_mut::<Self>();
             ctrl.transition_seq = ctrl.transition_seq.wrapping_add(1);
             ctrl.active_window = None;
+            ctrl.store.clone().update(cx, HadalStore::cancel_confirmation);
         }
         cx.defer(|cx| {
             for handle in cx.windows() {
@@ -151,7 +185,7 @@ impl WindowController {
                 .open_window(opts, move |window, cx| {
                     register_close_hook(window, cx);
                     let view = cx.new(|cx| HadalAppView::new(store_primary, window, cx));
-                    cx.new(|cx| Root::new(view, window, cx))
+                    cx.new(|cx| popover_root(view, window, cx))
                 })
                 .await;
 
@@ -163,7 +197,7 @@ impl WindowController {
                     cx.open_window(fallback, move |window, cx| {
                         register_close_hook(window, cx);
                         let view = cx.new(|cx| HadalAppView::new(store, window, cx));
-                        cx.new(|cx| Root::new(view, window, cx))
+                        cx.new(|cx| popover_root(view, window, cx))
                     })
                     .await
                 }
@@ -206,6 +240,7 @@ fn register_close_hook(window: &mut gpui::Window, cx: &App) {
                 .is_some_and(|h| h.window_id() == window.window_handle().window_id())
             {
                 ctrl.active_window = None;
+                ctrl.store.clone().update(cx, HadalStore::cancel_confirmation);
             }
         }
         true
@@ -218,7 +253,7 @@ fn popover_window_options(cx: &App) -> WindowOptions {
         return WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 Point::default(),
-                size(px(POPOVER_WIDTH), px(POPOVER_HEIGHT)),
+                popover_size(),
             ))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Hadal VPN".into()),
@@ -230,10 +265,12 @@ fn popover_window_options(cx: &App) -> WindowOptions {
             kind: WindowKind::Normal,
             is_movable: true,
             is_resizable: false,
+            window_min_size: Some(popover_size()),
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Transparent,
             app_id: Some(POPOVER_APP_ID.to_owned()),
-            window_decorations: Some(WindowDecorations::Client),
+            // Hyprland suppresses decorations via the popover rule. Skip GPUI’s client frame.
+            window_decorations: Some(WindowDecorations::Server),
             ..WindowOptions::default()
         };
     }
@@ -241,7 +278,7 @@ fn popover_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             Point::default(),
-            size(px(POPOVER_WIDTH), px(POPOVER_HEIGHT)),
+            popover_size(),
         ))),
         titlebar: None,
         focus: true,
@@ -257,6 +294,7 @@ fn popover_window_options(cx: &App) -> WindowOptions {
         }),
         is_movable: false,
         is_resizable: false,
+        window_min_size: Some(popover_size()),
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
         app_id: Some(POPOVER_APP_ID.to_owned()),
@@ -266,7 +304,7 @@ fn popover_window_options(cx: &App) -> WindowOptions {
 }
 
 fn popover_fallback_options(cx: &App) -> WindowOptions {
-    let win_size = size(px(POPOVER_WIDTH), px(POPOVER_HEIGHT));
+    let win_size = popover_size();
     let bounds = compute_fallback_tray_bounds(win_size, cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -276,6 +314,7 @@ fn popover_fallback_options(cx: &App) -> WindowOptions {
         kind: WindowKind::PopUp,
         is_movable: true,
         is_resizable: false,
+        window_min_size: Some(popover_size()),
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
         app_id: Some(POPOVER_APP_ID.to_owned()),

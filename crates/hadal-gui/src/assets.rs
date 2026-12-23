@@ -16,6 +16,11 @@ const FONT_MONO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-
 /// Registers all bundled OFL fonts with GPUI's text system at startup.
 pub fn register_bundled_fonts(cx: &App) {
     let fonts = vec![
+        Cow::Borrowed(include_bytes!("../assets/fonts/BarlowCondensed-Medium.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/BarlowCondensed-Bold.ttf").as_slice()),
+        Cow::Borrowed(
+            include_bytes!("../assets/fonts/BarlowCondensed-ExtraBoldItalic.ttf").as_slice(),
+        ),
         Cow::Borrowed(FONT_UI_REGULAR),
         Cow::Borrowed(FONT_UI_MEDIUM),
         Cow::Borrowed(FONT_UI_SEMIBOLD),
@@ -50,6 +55,17 @@ pub struct HadalAssets;
 
 impl AssetSource for HadalAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        // Vertical labels outlined from the bundled Barlow Condensed ExtraBold Italic.
+        let label: Option<&[u8]> = match path {
+            "rail/home.svg" => Some(include_bytes!("../assets/rail/home.svg")),
+            "rail/boost.svg" => Some(include_bytes!("../assets/rail/boost.svg")),
+            "rail/split.svg" => Some(include_bytes!("../assets/rail/split.svg")),
+            "rail/settings.svg" => Some(include_bytes!("../assets/rail/settings.svg")),
+            _ => None,
+        };
+        if let Some(bytes) = label {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         if path == "icons/hadal-mark.svg" {
             return Ok(Some(Cow::Borrowed(HADAL_MARK_SVG)));
         }

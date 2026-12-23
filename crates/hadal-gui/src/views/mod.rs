@@ -1,10 +1,15 @@
 pub mod about;
 pub mod auth;
+mod autoscroll;
+mod confirmation;
 pub mod gaming;
 pub mod home;
+mod latency;
 pub mod motion;
 pub mod settings;
+mod slipstream;
 pub mod split_tunnel;
+mod tooltip;
 
 use std::cell::Cell;
 use std::f32::consts::TAU;
@@ -24,7 +29,7 @@ use hadal_core::{DaemonStatus, TunnelState, UserLocation};
 
 use crate::assets::{flag_svg_bytes, normalize_flag_code};
 use crate::store::{HadalStore, Route};
-use crate::theme::{FONT_DISPLAY, FONT_MONO, FONT_UI, HadalTheme};
+use crate::theme::{FONT_DISPLAY, FONT_MONO, HadalTheme};
 use crate::windows::WindowController;
 
 /// Tracks a trigger button's screen bounds for anchored M3E dropdown menus (from LightNote).
@@ -67,6 +72,8 @@ pub struct HadalAppView {
     focus_handle: FocusHandle,
     inputs: PopoverInputs,
     game_picker_motion: motion::Transition,
+    middle_scroll: Option<autoscroll::MiddleScroll>,
+    input_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     synced_location_query: String,
     synced_manual_host: String,
     synced_add_app_query: String,
@@ -123,6 +130,11 @@ impl HadalAppView {
         });
 
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.observe_window_activation(window, |view, window, cx| {
+            if !window.is_window_active() {
+                view.stop_middle_scroll(cx);
+            }
+        }));
         subscriptions.push(cx.observe(&store, |_this, _, cx| {
             cx.notify();
         }));
@@ -203,6 +215,8 @@ impl HadalAppView {
                 game_menu_anchor: MenuAnchor::default(),
             },
             game_picker_motion: motion::Transition::default(),
+            middle_scroll: None,
+            input_bounds: Rc::default(),
             synced_location_query: init_loc_q,
             synced_manual_host: init_host,
             synced_add_app_query: init_add_q,
@@ -258,6 +272,16 @@ impl HadalAppView {
             return;
         }
         if event.keystroke.key.as_str() == "escape" {
+            if self.middle_scroll.is_some() {
+                self.stop_middle_scroll(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.store.read(cx).confirmation.is_some() {
+                self.store.update(cx, HadalStore::cancel_confirmation);
+                cx.stop_propagation();
+                return;
+            }
             let should_close = self.store.update(cx, |s, cx| {
                 if s.game_picker_open {
                     s.game_picker_open = false;
@@ -281,7 +305,10 @@ impl HadalAppView {
         }
     }
 
-    fn render_top_bar(&self, theme: &HadalTheme, cx: &Context<Self>) -> AnyElement {
+    fn render_top_bar(&self, theme: &HadalTheme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ping = (self.store.read(cx).current_route() == Route::Home)
+            .then(|| latency::live(&self.store, window, cx))
+            .flatten();
         let state = self.store.read(cx);
         let route = state.current_route();
         let daemon = &state.daemon;
@@ -353,6 +380,25 @@ impl HadalAppView {
                                         .truncate()
                                         .child(ip_label),
                                 )
+                                .when_some(ping, |el, ms| {
+                                    let path = if daemon.status.state == TunnelState::Protected {
+                                        "VPN"
+                                    } else {
+                                        "Direct"
+                                    };
+                                    el.child(
+                                        div()
+                                            .id("home-live-ping")
+                                            .debug_selector(|| "home-live-ping".into())
+                                            .tooltip(tooltip::hint(theme, format!("{path} ping to {}", latency::HOST)))
+                                            .flex_none()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(12.0))
+                                            .line_height(px(15.0))
+                                            .text_color(theme.muted)
+                                            .child(format!("· {ms:.0} ms")),
+                                    )
+                                })
                                 .when_some(tag_label, |el, tag| {
                                     el.child(
                                         div()
@@ -388,6 +434,7 @@ impl HadalAppView {
                 .items_center()
                 .gap(px(9.0))
                 .child(icon_btn(
+                    theme,
                     "top-back-btn",
                     "left",
                     32.0,
@@ -432,14 +479,13 @@ impl HadalAppView {
             .items_center()
             .gap(px(5.0))
             .flex_none()
-            .border_b_1()
-            .border_color(theme.line.opacity(0.65))
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
             .child(left_slot)
             .when(route == Route::Home, |bar| {
                 bar.child(icon_btn(
+                    theme,
                     "top-gaming-btn",
                     "gamepad-2",
                     34.0,
@@ -452,6 +498,7 @@ impl HadalAppView {
                     },
                 ))
                 .child(icon_btn(
+                    theme,
                     "top-settings-btn",
                     "settings",
                     34.0,
@@ -465,6 +512,7 @@ impl HadalAppView {
                 ))
             })
             .child(icon_btn(
+                theme,
                 "top-minimize-btn",
                 "minus",
                 34.0,
@@ -491,17 +539,42 @@ impl Render for HadalAppView {
             (s.theme(), s.logged_in, s.current_route(), s.toast.clone())
         };
 
+        let confirmation = self.store.read(cx).confirmation;
+        if confirmation.is_some()
+            || self.middle_scroll.as_ref().is_some_and(|s| {
+                logged_in != Some(true) || !s.valid(route)
+            })
+        {
+            self.middle_scroll = None;
+        }
+        if confirmation.is_some() && !self.focus_handle.is_focused(window) {
+            self.focus_handle.focus(window, cx);
+        }
+        let input_bounds = self.input_bounds.clone();
         let root_shell = div()
+            .on_children_prepainted(move |children, window, _| {
+                // The first child covers the popover, excluding any client frame.
+                let bounds = children.first().copied().filter(|_| theme.is_slipstream());
+                if input_bounds.replace(bounds) != bounds {
+                    let region = bounds.map(slipstream::input_region);
+                    window.set_input_region(region.as_deref());
+                }
+            })
             .id("hadal-popover-root")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
-            .rounded(px(22.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.frame)
+            .when(theme.is_slipstream() && logged_in != Some(true), |root| {
+                root.child(slipstream::window_backdrop(theme.surface))
+            })
+            .when(!theme.is_slipstream(), |root| {
+                root.rounded(theme.radius(22.0))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.frame)
+            })
             .overflow_hidden()
-            .font_family(FONT_UI)
+            .font_family(theme.font())
             .text_size(px(14.0))
             .text_color(theme.ink)
             .flex()
@@ -519,7 +592,7 @@ impl Render for HadalAppView {
                 .child(hadal_mark(48.0, theme.accent))
                 .child(
                     div()
-                        .font_family(FONT_DISPLAY)
+                        .font_family(theme.font())
                         .text_size(px(20.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.ink)
@@ -536,20 +609,15 @@ impl Render for HadalAppView {
             Some(false) => auth::render_auth_view(&self.store, &theme, cx),
             Some(true) => {
                 let content = match route {
-                    Route::Home => home::render_home_view(
-                        &self.store,
-                        &theme,
-                        &self.inputs,
-                        window,
-                        cx,
-                    ),
-                    Route::Gaming => gaming::render_gaming_view(
-                        &self.store,
-                        &theme,
-                        &self.inputs,
-                        window,
-                        cx,
-                    ),
+                    Route::Home if theme.is_slipstream() => {
+                        slipstream::home(&self.store, &theme, &self.inputs, window, cx)
+                    }
+                    Route::Home => {
+                        home::render_home_view(&self.store, &theme, &self.inputs, window, cx)
+                    }
+                    Route::Gaming => {
+                        gaming::render_gaming_view(&self.store, &theme, &self.inputs, window, cx)
+                    }
                     Route::Settings => settings::render_settings_view(
                         &self.store,
                         &theme,
@@ -570,15 +638,19 @@ impl Render for HadalAppView {
                     Route::About => about::render_about_view(&self.store, &theme, cx),
                 };
 
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(self.render_top_bar(&theme, cx))
-                    .child(motion::reveal(("route", route as usize), content))
-                    .into_any_element()
+                if theme.is_slipstream() {
+                    slipstream::shell(&self.store, &theme, route, content, window, cx)
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.render_top_bar(&theme, window, cx))
+                        .child(motion::reveal(("route", route as usize), content))
+                        .into_any_element()
+                }
             }
         };
 
@@ -609,6 +681,8 @@ impl Render for HadalAppView {
             .when_some(game_dropdown, |el, overlay| el.child(overlay))
             .when_some(toast, |el, notice| {
                 let st_dismiss = self.store.clone();
+                // Keep Home actions reachable even during connection errors.
+                let above_list = route == Route::Home && !theme.is_slipstream();
                 let (bg, fg) = if notice.is_error {
                     (theme.danger_bg, theme.danger)
                 } else {
@@ -625,7 +699,7 @@ impl Render for HadalAppView {
                                 .w_full()
                                 .px(px(13.0))
                                 .py(px(9.0))
-                                .rounded(px(14.0))
+                                .rounded(theme.radius(14.0))
                                 .bg(bg)
                                 .border_1()
                                 .border_color(if notice.is_error {
@@ -633,7 +707,7 @@ impl Render for HadalAppView {
                                 } else {
                                     theme.line.opacity(0.4)
                                 })
-                                .shadow_md()
+                                .when(!theme.is_slipstream(), |el| el.shadow_md())
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -648,6 +722,7 @@ impl Render for HadalAppView {
                                         .child(notice.message),
                                 )
                                 .child(icon_btn(
+                                    &theme,
                                     "toast-close",
                                     "close",
                                     24.0,
@@ -660,10 +735,21 @@ impl Render for HadalAppView {
                                     },
                                 )),
                         )
-                        .with_animation("hadal-toast-enter", motion::entrance(210), |el, t| {
-                            el.opacity(t).bottom(px(12.0 - 10.0 * (1.0 - t)))
+                        .with_animation("hadal-toast-enter", motion::entrance(210), move |el, t| {
+                            let inset = px(12.0 - 10.0 * (1.0 - t));
+                            if above_list {
+                                el.opacity(t).top(px(58.) + inset)
+                            } else {
+                                el.opacity(t).bottom(inset)
+                            }
                         }),
                 )
+            })
+            .when_some(self.middle_scroll.as_ref(), |el, scroll| {
+                el.child(scroll.overlay(&theme, cx))
+            })
+            .when_some(confirmation, |el, change| {
+                el.child(confirmation::dialog(change, self.store.read(cx), &theme, cx))
             })
     }
 }
@@ -719,7 +805,7 @@ pub fn flag_badge(code: Option<&str>, width_px: f32, height_px: f32, theme: &Had
         return div()
             .w(px(width_px))
             .h(px(height_px))
-            .rounded(px(4.5))
+            .rounded(theme.radius(4.5))
             .overflow_hidden()
             .flex_none()
             .bg(theme.soft)
@@ -735,7 +821,7 @@ pub fn flag_badge(code: Option<&str>, width_px: f32, height_px: f32, theme: &Had
     div()
         .w(px(width_px))
         .h(px(height_px))
-        .rounded(px(4.5))
+        .rounded(theme.radius(4.5))
         .bg(theme.soft)
         .flex_none()
         .flex()
@@ -747,6 +833,7 @@ pub fn flag_badge(code: Option<&str>, width_px: f32, height_px: f32, theme: &Had
 
 #[allow(clippy::too_many_arguments)]
 pub fn icon_btn(
+    theme: &HadalTheme,
     id: impl Into<ElementId>,
     icon: &'static str,
     btn_size: f32,
@@ -756,11 +843,12 @@ pub fn icon_btn(
     hover_bg: Hsla,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    icon_btn_spinning(id, icon, btn_size, icon_size, fg, bg, hover_bg, false, on_click)
+    icon_btn_spinning(theme, id, icon, btn_size, icon_size, fg, bg, hover_bg, false, on_click)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn icon_btn_spinning(
+    theme: &HadalTheme,
     id: impl Into<ElementId>,
     icon: &'static str,
     btn_size: f32,
@@ -773,28 +861,63 @@ pub fn icon_btn_spinning(
 ) -> AnyElement {
     let id = id.into();
     let spin_id = (id.clone(), "spin");
+    let hint = match icon {
+        "gamepad-2" => Some("Gaming Boost"),
+        "settings" => Some("Settings"),
+        "minus" => Some("Hide window"),
+        "left" => Some("Go back"),
+        "sync" => Some("Refresh"),
+        _ => None,
+    };
     let btn = div()
         .id(id)
+        .when_some(hint, |el, text| el.tooltip(tooltip::hint(theme, text)))
         .w(px(btn_size))
         .h(px(btn_size))
-        .when_some(bg, |el, c| el.bg(c))
         .flex()
         .items_center()
         .justify_center()
         .flex_none()
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
         })
-        .on_click(on_click)
-        .child(spinning_icon(spin_id, icon, icon_size, fg, spinning));
+        .on_click(on_click);
+    let glyph = spinning_icon(spin_id, icon, icon_size, fg, spinning);
+    if theme.is_slipstream() {
+        let minimize = icon == "minus";
+        let bg = bg.or_else(|| minimize.then_some(theme.panel));
+        return btn
+            .relative()
+            .group("slipstream-icon")
+            .when_some(bg, |el, color| el.child(slipstream::angled(color, None, 0.14)))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.)
+                    .group_hover("slipstream-icon", |s| s.opacity(1.))
+                    .child(slipstream::angled(hover_bg, None, 0.14)),
+            )
+            .active(|s| s.top(px(1.0)))
+            .child(if minimize {
+                div().w(px(12.0)).h(px(3.0)).bg(theme.ink).into_any_element()
+            } else {
+                glyph.into_any_element()
+            })
+            .into_any_element();
+    }
+    let btn = btn
+        .when_some(bg, |el, c| el.bg(c))
+        .hover(move |s| s.bg(hover_bg))
+        .child(glyph);
     motion::ExpressiveButton::circle(btn, btn_size).into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn pill_btn(
+    theme: &HadalTheme,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     icon: Option<&'static str>,
@@ -807,12 +930,13 @@ pub fn pill_btn(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     pill_btn_with_icon_color(
-        id, label, icon, fg, height, bg, fg, border, hover_bg, disabled, on_click,
+        theme, id, label, icon, fg, height, bg, fg, border, hover_bg, disabled, on_click,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn pill_btn_with_icon_color(
+    theme: &HadalTheme,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     icon: Option<&'static str>,
@@ -825,6 +949,9 @@ pub fn pill_btn_with_icon_color(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    if theme.is_slipstream() {
+        return slipstream::button(id, label, height, bg, fg, hover_bg, disabled, on_click);
+    }
     let base = div()
         .id(id)
         .h(px(height))
@@ -883,6 +1010,18 @@ pub fn m3_switch(
     theme: &HadalTheme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    switch(id, is_on, danger_tone, theme, None, on_click)
+}
+
+fn switch(
+    id: impl Into<ElementId>,
+    is_on: bool,
+    danger_tone: bool,
+    theme: &HadalTheme,
+    disabled_hint: Option<&'static str>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let square = theme.is_slipstream();
     let (soft, muted) = (theme.soft, theme.muted);
     let (active_bg, active_fg) = if danger_tone {
         (theme.danger, theme.on_danger)
@@ -892,21 +1031,44 @@ pub fn m3_switch(
     let id = id.into();
     div()
         .id(id.clone())
+        .debug_selector(|| id.to_string())
         .group("m3-switch")
         .w(px(46.0))
-        .h(px(28.0))
-        .rounded_full()
+        .h(px(if square { 24.0 } else { 28.0 }))
+        .rounded(theme.radius(14.0))
         .border_2()
         .flex()
         .items_center()
         .flex_none()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
+        .when_some(disabled_hint, |el, hint| {
+            el.opacity(0.45).tooltip(tooltip::hint(theme, hint))
+        })
+        .when(disabled_hint.is_none(), |el| {
+            el.cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(on_click)
+        })
         .with_spring(
             id,
-            SpringAnimation::new(SpringConfig::new(1024.0, 64.0, 1.0)).to(is_on),
+            SpringAnimation::new(if square {
+                SpringConfig::new(560.0, 30.0, 1.0)
+            } else {
+                SpringConfig::new(1024.0, 64.0, 1.0)
+            })
+            .to(is_on),
             move |track, phase| {
+                if square {
+                    return track
+                        .bg(phase.interpolate(muted.opacity(0.35), active_bg))
+                        .border_color(phase.interpolate(muted.opacity(0.35), active_bg))
+                        .child(
+                            div()
+                                .relative()
+                                .left(px(1.0 + 22.0 * phase.0))
+                                .size(px(18.0))
+                                .bg(gpui::white()),
+                        );
+                }
                 let center = px(12.0 + 18.0 * phase.0);
                 let radius = px(7.0 + 3.5 * phase.0);
                 track
@@ -920,12 +1082,14 @@ pub fn m3_switch(
                             .size(radius * 2.0)
                             .rounded_full()
                             .bg(phase.interpolate(muted, active_fg))
-                            .group_hover("m3-switch", move |s| {
-                                s.left(center - radius - px(1.0))
-                                    .size(radius * 2.0 + px(2.0))
-                            })
-                            .group_active("m3-switch", move |s| {
-                                s.left(center - px(12.0)).size(px(24.0))
+                            .when(disabled_hint.is_none(), |el| {
+                                el.group_hover("m3-switch", move |s| {
+                                    s.left(center - radius - px(1.0))
+                                        .size(radius * 2.0 + px(2.0))
+                                })
+                                .group_active("m3-switch", move |s| {
+                                    s.left(center - px(12.0)).size(px(24.0))
+                                })
                             }),
                     )
             },
@@ -947,7 +1111,7 @@ pub fn m3_text_field(
         .w_full()
         .h(px(height))
         .px(px(12.0))
-        .rounded(px(14.0))
+        .rounded(theme.radius(14.0))
         .bg(theme.panel)
         .border_1()
         .border_color(if focused { theme.accent } else { theme.line })
@@ -971,7 +1135,7 @@ pub fn m3_text_field(
                     .cleanable(false)
                     .px_0()
                     .py_0()
-                    .text_size(px(14.0))
+                    .text_size(px(if theme.is_slipstream() { 16. } else { 14. }))
                     .text_color(theme.ink),
             ),
         )
@@ -999,13 +1163,21 @@ pub fn settings_section(label: &'static str, body: Div, theme: &HadalTheme) -> D
 pub fn settings_segment(theme: &HadalTheme) -> Div {
     div()
         .w_full()
-        .rounded(px(18.0))
+        .rounded(theme.radius(18.0))
         .bg(theme.panel)
         .border_1()
         .border_color(theme.line.opacity(0.65))
         .overflow_hidden()
         .flex()
         .flex_col()
+}
+
+fn switch_group(theme: &HadalTheme) -> Div {
+    if theme.is_slipstream() {
+        div().w_full().flex().flex_col().gap(px(6.))
+    } else {
+        settings_segment(theme)
+    }
 }
 
 pub fn setting_row(
@@ -1016,21 +1188,28 @@ pub fn setting_row(
     divider: bool,
     theme: &HadalTheme,
 ) -> Div {
+    let description = description.into();
     div()
         .w_full()
         .px(px(13.0))
         .py(px(11.0))
-        .when(divider, |el| el.border_t_1().border_color(theme.line.opacity(0.65)))
+        .relative()
+        .when(theme.is_slipstream(), |el| {
+            el.child(slipstream::angled(theme.panel, None, 0.105))
+        })
+        .when(divider && !theme.is_slipstream(), |el| {
+            el.border_t_1().border_color(theme.line.opacity(0.65))
+        })
         .flex()
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .when_some(icon, |el, ico| {
+        .when_some(icon.filter(|_| !theme.is_slipstream()), |el, ico| {
             el.child(
                 div()
                     .w(px(30.0))
                     .h(px(30.0))
-                    .rounded(px(10.0))
+                    .rounded(theme.radius(10.0))
                     .bg(theme.soft)
                     .flex_none()
                     .flex()
@@ -1048,19 +1227,21 @@ pub fn setting_row(
                 .gap(px(1.5))
                 .child(
                     div()
-                        .text_size(px(14.5))
+                        .text_size(px(if theme.is_slipstream() { 17.0 } else { 14.5 }))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.ink)
                         .truncate()
                         .child(title.into()),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .line_height(px(16.5))
-                        .text_color(theme.muted)
-                        .child(description.into()),
-                ),
+                .when(!description.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .text_size(px(if theme.is_slipstream() { 14.0 } else { 12.5 }))
+                            .line_height(px(16.5))
+                            .text_color(theme.muted)
+                            .child(description),
+                    )
+                }),
         )
         .child(control)
 }

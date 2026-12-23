@@ -590,6 +590,7 @@ fn settings_store_migrates_legacy_split_lists_and_roundtrips() {
     // Missing file returns secure defaults
     let def = store.load();
     assert!(def.killswitch && def.ipv6_block && def.bypass_lan && def.auto_mtu);
+    assert_eq!(def.skin, hadal_core::Skin::Slipstream);
 
     // Legacy settings.json without bypass_apps/only_vpn_apps migrates `apps`
     let legacy_only_vpn = r#"{
@@ -603,13 +604,24 @@ fn settings_store_migrates_legacy_split_lists_and_roundtrips() {
     let migrated = load_settings_from(dir.path());
     assert!(!migrated.killswitch);
     assert_eq!(migrated.auto_connect, AutoConnectMode::Off);
+    assert_eq!(migrated.skin, hadal_core::Skin::MaterialExpressive);
     assert_eq!(migrated.split_tunnel.mode, SplitMode::OnlyVpn);
     assert_eq!(migrated.split_tunnel.only_vpn_apps, vec!["firefox", "obs"]);
     assert!(migrated.split_tunnel.bypass_apps.is_empty());
     assert_eq!(migrated.split_tunnel.apps, vec!["firefox", "obs"]);
 
+    let material = AppSettings {
+        skin: hadal_core::Skin::MaterialExpressive,
+        dark_mode: false,
+        matugen: true,
+        ..migrated
+    };
+    store.save(&material).unwrap();
+    assert_eq!(store.load(), material);
+
     // Save & reload roundtrips custom fields including auto_connect modes
     let updated = AppSettings {
+        skin: hadal_core::Skin::Slipstream,
         auto_connect: AutoConnectMode::GamingBest,
         manual_mtu: Some(1380),
         auto_mtu: false,

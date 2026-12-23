@@ -1,6 +1,8 @@
 use gpui::{App, Hsla, SharedString, rgb, rgba};
 use gpui_component::theme::{Theme, ThemeMode};
-use hadal_core::TunnelState;
+use hadal_core::{Skin, TunnelState};
+
+pub const FONT_SLIPSTREAM: &str = "Barlow Condensed";
 
 /// Bundled SIL OFL 1.1 font families (`Plus Jakarta Sans` for crisp M3E UI + `JetBrains Mono` for IPs/metrics).
 pub const FONT_DISPLAY: &str = "Plus Jakarta Sans";
@@ -11,6 +13,7 @@ pub const FONT_MONO: &str = "JetBrains Mono";
 /// synchronized seamlessly with Dux Shell / Matugen (`~/.cache/dms/dms-colors.json`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HadalTheme {
+    pub skin: Skin,
     pub dark: bool,
     pub surface: Hsla,
     pub panel: Hsla,
@@ -40,6 +43,56 @@ pub struct HadalTheme {
 }
 
 impl HadalTheme {
+    pub fn is_slipstream(&self) -> bool {
+        self.skin == Skin::Slipstream
+    }
+
+    pub fn font(&self) -> &'static str {
+        if self.is_slipstream() {
+            FONT_SLIPSTREAM
+        } else {
+            FONT_UI
+        }
+    }
+
+    pub fn radius(&self, material: f32) -> gpui::Pixels {
+        gpui::px(if self.is_slipstream() { 0.0 } else { material })
+    }
+
+    pub fn slipstream() -> Self {
+        let yellow = rgb(0xffd60a).into();
+        let navy = rgb(0x0d1056).into();
+        let pink = rgb(0xff3d8b).into();
+        Self {
+            skin: Skin::Slipstream,
+            dark: true,
+            surface: rgb(0x171c8f).into(),
+            panel: rgb(0x222aad).into(),
+            soft: rgb(0x303bc5).into(),
+            select: rgb(0x3b45d6).into(),
+            ink: rgb(0xffffff).into(),
+            muted: rgb(0xb4baff).into(),
+            line: rgb(0x3b45d6).into(),
+            frame: navy,
+            accent: yellow,
+            accent_hover: rgb(0xffe75c).into(),
+            on_accent: navy,
+            hover: rgba(0xffffff20).into(),
+            scrim: rgba(0x0d1056ac).into(),
+            ok: yellow,
+            ok_bg: navy,
+            ok_fg: yellow,
+            link: yellow,
+            link_bg: navy,
+            warn: yellow,
+            warn_bg: navy,
+            danger: pink,
+            danger_hover: rgb(0xff71a9).into(),
+            danger_bg: navy,
+            on_danger: navy,
+        }
+    }
+
     #[must_use]
     pub fn resolve(dark: bool) -> Self {
         if dark {
@@ -53,6 +106,7 @@ impl HadalTheme {
     #[must_use]
     pub fn light() -> Self {
         Self {
+            skin: Skin::MaterialExpressive,
             dark: false,
             surface: rgb(0x00fd_fdff).into(),
             panel: rgb(0x00ed_f0fb).into(),
@@ -85,6 +139,7 @@ impl HadalTheme {
     #[must_use]
     pub fn dark() -> Self {
         Self {
+            skin: Skin::MaterialExpressive,
             dark: true,
             surface: rgb(0x0018_1a2b).into(),
             panel: rgb(0x0020_2338).into(),
@@ -138,8 +193,10 @@ pub fn apply_palette(dark: bool, pal: &HadalTheme, cx: &mut App) {
     Theme::change(mode, None, cx);
 
     let theme = Theme::global_mut(cx);
-    theme.font_family = SharedString::from(FONT_UI);
+    theme.font_family = SharedString::from(pal.font());
     theme.mono_font_family = SharedString::from(FONT_MONO);
+    theme.window_radius = gpui::px(0.);
+    theme.colors.window_border = gpui::transparent_black();
     theme.colors.background = pal.surface;
     theme.colors.foreground = pal.ink;
     theme.colors.muted = pal.panel;
@@ -165,19 +222,27 @@ pub fn apply_palette(dark: bool, pal: &HadalTheme, cx: &mut App) {
 
 /// Reads the live Dux Shell / Matugen palette from `$XDG_CACHE_HOME/dms/dms-colors.json`
 /// using the exact same mapping strategy as LightNote.
-pub fn dux_palette() -> Option<(bool, HadalTheme)> {
+pub fn dux_palette(skin: Skin) -> Option<(bool, HadalTheme)> {
     let dir = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
         })?;
     let raw = std::fs::read(dir.join("dms/dms-colors.json")).ok()?;
-    parse_dux_palette_bytes(&raw)
+    parse_palette(&raw, skin)
 }
 
 pub fn parse_dux_palette_bytes(raw: &[u8]) -> Option<(bool, HadalTheme)> {
+    parse_palette(raw, Skin::MaterialExpressive)
+}
+
+fn parse_palette(raw: &[u8], skin: Skin) -> Option<(bool, HadalTheme)> {
     let data: serde_json::Value = serde_json::from_slice(raw).ok()?;
-    let mode = data["mode"].as_str()?;
+    // Follow wallpaper changes but never switch Slipstream to a light surface.
+    let mode = match skin {
+        Skin::Slipstream => "dark",
+        Skin::MaterialExpressive => data["mode"].as_str()?,
+    };
     let colors = &data["colors"][mode];
     let color = |name: &str| -> Option<Hsla> {
         let hex = colors[name].as_str()?.strip_prefix('#')?;
@@ -219,6 +284,21 @@ pub fn parse_dux_palette_bytes(raw: &[u8]) -> Option<(bool, HadalTheme)> {
     if let Some(on_err) = color("on_error") {
         theme.on_danger = on_err;
     }
+    if skin == Skin::Slipstream {
+        theme.skin = skin;
+        theme.frame = color("surface_container_lowest").unwrap_or_else(|| {
+            let mut frame = theme.surface;
+            frame.l *= 0.65;
+            frame
+        });
+        theme.ok = theme.accent;
+        theme.ok_fg = theme.accent;
+        theme.ok_bg = theme.frame;
+        theme.link = theme.accent;
+        theme.link_bg = theme.frame;
+        theme.warn = theme.accent;
+        theme.warn_bg = theme.frame;
+    }
     Some((dark, theme))
 }
 
@@ -252,5 +332,20 @@ mod tests {
         assert_eq!(theme.surface, Hsla::from(rgb(0x001a_1110)));
         assert_eq!(theme.accent, Hsla::from(rgb(0x00f4_4336)));
         assert_eq!(theme.select, Hsla::from(rgb(0x004a_0e0e)));
+
+        let mut data: serde_json::Value = serde_json::from_slice(sample).unwrap();
+        data["mode"] = "light".into();
+        data["colors"]["light"] = data["colors"]["dark"].clone();
+        data["colors"]["light"]["surface"] = "#ffffff".into();
+        let light = serde_json::to_vec(&data).unwrap();
+        let (dark, material) = parse_dux_palette_bytes(&light).unwrap();
+        assert!(!dark);
+        assert_eq!(material.surface, Hsla::from(rgb(0xffffff)));
+        let (dark, slip) = parse_palette(&light, Skin::Slipstream).unwrap();
+        assert!(dark && slip.dark && slip.is_slipstream());
+        assert_eq!(slip.surface, theme.surface);
+        assert_eq!(slip.accent, theme.accent);
+        assert_eq!(slip.ok, slip.accent);
+        assert!(slip.frame.l < slip.surface.l);
     }
 }

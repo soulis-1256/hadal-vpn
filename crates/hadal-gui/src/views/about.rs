@@ -4,7 +4,7 @@ use gpui::{
 };
 
 use crate::store::HadalStore;
-use crate::theme::{FONT_DISPLAY, FONT_MONO, HadalTheme};
+use crate::theme::{FONT_MONO, HadalTheme};
 use crate::views::motion::SmoothScroll;
 use crate::views::{hadal_mark, pill_btn, settings_section, settings_segment};
 
@@ -36,7 +36,7 @@ pub fn render_about_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &Ap
                             .child(hadal_mark(28.0, theme.accent))
                             .child(
                                 div()
-                                    .font_family(FONT_DISPLAY)
+                                    .font_family(theme.font())
                                     .text_size(px(16.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.ink)
@@ -47,7 +47,7 @@ pub fn render_about_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &Ap
                         div()
                             .px(px(7.5))
                             .py(px(2.5))
-                            .rounded(px(7.0))
+                            .rounded(theme.radius(7.0))
                             .bg(theme.select)
                             .font_family(FONT_MONO)
                             .text_size(px(11.5))
@@ -72,6 +72,7 @@ pub fn render_about_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &Ap
             )
             .child(
                 div().pt(px(4.0)).child(pill_btn(
+                    theme,
                     "about-open-gpl",
                     "View GNU GPL-3.0 License",
                     Some("external-link"),
@@ -102,7 +103,7 @@ pub fn render_about_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &Ap
             ))
             .child(notice_item(
                 "Fonts & Icons",
-                "Plus Jakarta Sans & JetBrains Mono (SIL OFL-1.1); Lucide icons (ISC); country-flag-icons 3×2 SVG flags (MIT).",
+                "Barlow Condensed, Plus Jakarta Sans and JetBrains Mono (SIL OFL-1.1). Lucide icons (ISC) and country-flag-icons (MIT).",
                 theme,
             )),
     );
@@ -124,7 +125,7 @@ pub fn render_about_view(store: &Entity<HadalStore>, theme: &HadalTheme, cx: &Ap
         .px(px(14.0))
         .pt(px(12.0))
         .child(content)
-        .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.about))
+        .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.about, theme))
         .into_any_element()
 }
 

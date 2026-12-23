@@ -152,21 +152,16 @@ fn main() -> ExitCode {
                 let _ = ctrl.gaming_quick_connect().await;
             });
         });
-        let ctrl_disc = ctrl_run.clone();
-        let tokio_disc = tokio_run.clone();
-        cx.on_action(move |_: &TrayDisconnect, _cx| {
-            let ctrl = ctrl_disc.clone();
-            tokio_disc.spawn(async move {
-                let env = ctrl.fetch_envelope().await;
-                let keep_ks = if env.reachable
-                    && env.status.state == TunnelState::KillswitchLocked
-                {
-                    false
-                } else {
-                    ctrl.get_settings().killswitch
-                };
-                let _ = ctrl.disconnect_tunnel(keep_ks).await;
-            });
+        let store_disc = store.clone();
+        cx.on_action(move |_: &TrayDisconnect, cx| {
+            if store_disc.read(cx).daemon.status.state == TunnelState::KillswitchLocked {
+                store_disc.update(cx, HadalStore::request_killswitch_change);
+                WindowController::show(true, cx);
+            } else {
+                store_disc.update(cx, |s, cx| {
+                    s.disconnect(s.effective_killswitch_checked(), cx);
+                });
+            }
         });
         cx.on_action(|_: &TrayQuit, cx| {
             cx.quit();

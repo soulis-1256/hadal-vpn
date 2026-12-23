@@ -8,11 +8,11 @@ use gpui::{
 use hadal_core::{EndpointCandidate, TunnelState};
 
 use crate::store::{GamingRunMode, HadalStore};
-use crate::theme::{FONT_DISPLAY, FONT_MONO, HadalTheme};
+use crate::theme::{FONT_MONO, HadalTheme};
 use crate::views::motion::{ExpressiveCard, SmoothScroll, entrance};
 use crate::views::{
     PopoverInputs, flag_badge, hadal_icon, m3_switch, m3_text_field, m3e_wavy_progress_bar,
-    menu_chevron, pill_btn, setting_row, settings_section, settings_segment,
+    menu_chevron, pill_btn, setting_row, settings_section,
 };
 
 /// Seamless Material 3 Expressive Gaming Boost view:
@@ -64,8 +64,8 @@ pub fn render_gaming_view(
     // 1. Dropdown B: External M3E section header + clean icon-free 46px single-line game picker
     let game_picker = settings_section(
         "Game · Auto-detect server",
-        div().w_full().child(inputs.game_menu_anchor.wrap(
-            ExpressiveCard::with_radii(
+        div().w_full().child(
+            inputs.game_menu_anchor.wrap(ExpressiveCard::with_radii(
                 div()
                     .id("gaming-game-picker")
                     .w_full()
@@ -106,24 +106,30 @@ pub fn render_gaming_view(
                             .child(active_game_name.clone()),
                     )
                     .child(menu_chevron("gaming-picker-chev", picker_open, theme.muted)),
-                16.0,
-                12.0,
-                10.0,
-            ),
-        )),
+                theme.radius(16.0).into(),
+                theme.radius(12.0).into(),
+                theme.radius(10.0).into(),
+            )),
+        ),
         theme,
     );
 
     // 2. Game-Only Split toggle segment (icon-free for a clean Gaming Boost layout)
-    let split_card = settings_segment(theme).child(setting_row(
+    let split_card = super::switch_group(theme).child(setting_row(
         None,
         "Game-Only Split",
         "Route only match traffic through VPN",
-        m3_switch("gaming-game-only-sw", game_only, false, theme, move |_, _, cx| {
-            st_game_only.update(cx, |s, cx| {
-                s.update_settings(|cfg| cfg.game_only_routing = !cfg.game_only_routing, cx);
-            });
-        }),
+        m3_switch(
+            "gaming-game-only-sw",
+            game_only,
+            false,
+            theme,
+            move |_, _, cx| {
+                st_game_only.update(cx, |s, cx| {
+                    s.update_settings(|cfg| cfg.game_only_routing = !cfg.game_only_routing, cx);
+                });
+            },
+        ),
         false,
         theme,
     ));
@@ -152,6 +158,7 @@ pub fn render_gaming_view(
         .flex_row()
         .gap(px(8.0))
         .child(div().flex_1().child(pill_btn(
+            theme,
             "gaming-scan-btn",
             scan_label,
             None,
@@ -166,6 +173,7 @@ pub fn render_gaming_view(
             },
         )))
         .child(div().flex_1().child(pill_btn(
+            theme,
             "gaming-connect-best-btn",
             best_label,
             None,
@@ -192,24 +200,31 @@ pub fn render_gaming_view(
         .flex_col()
         .gap(px(10.0))
         .pb(px(14.0))
-        .child(game_picker)
-        .child(split_card)
-        .child(actions);
+        .child(game_picker);
+    let mut split_card = Some(split_card);
+    let mut actions = Some(actions);
+    if !theme.is_slipstream() {
+        content = content.children(split_card.take()).children(actions.take());
+    }
 
-    // 4. Live scanning indicator (LightNote's Material 3 Expressive wavy progress bar!)
+    // 4. Live scanning indicator
     if is_busy {
         content = content.child(
             div()
                 .w_full()
                 .p(px(14.0))
-                .rounded(px(18.0))
+                .rounded(theme.radius(18.0))
                 .bg(theme.panel)
                 .border_1()
                 .border_color(theme.line.opacity(0.65))
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(m3e_wavy_progress_bar(theme))
+                .child(if theme.is_slipstream() {
+                    super::slipstream::scan_progress(theme)
+                } else {
+                    m3e_wavy_progress_bar(theme)
+                })
                 .child(
                     div()
                         .text_center()
@@ -217,7 +232,9 @@ pub fn render_gaming_view(
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.ink)
                         .child(if is_connecting_best {
-                            format!("Detecting live {active_game_name} match & finding fastest route…")
+                            format!(
+                                "Detecting live {active_game_name} match & finding fastest route…"
+                            )
                         } else {
                             format!("Detecting live {active_game_name} server & probing relays…")
                         }),
@@ -225,20 +242,19 @@ pub fn render_gaming_view(
         );
     } else if let Some(err_msg) = error {
         let lower_err = err_msg.to_lowercase();
-        let err_heading = if lower_err.contains("cannot reach hadald")
-            || lower_err.contains("hadald.sock")
-        {
-            "Daemon offline"
-        } else if lower_err.contains("no active match") || lower_err.contains("join a match") {
-            "Waiting for an active match"
-        } else {
-            "Gaming scan failed"
-        };
+        let err_heading =
+            if lower_err.contains("cannot reach hadald") || lower_err.contains("hadald.sock") {
+                "Daemon offline"
+            } else if lower_err.contains("no active match") || lower_err.contains("join a match") {
+                "Waiting for an active match"
+            } else {
+                "Gaming scan failed"
+            };
         content = content.child(
             div()
                 .w_full()
                 .p(px(14.0))
-                .rounded(px(18.0))
+                .rounded(theme.radius(18.0))
                 .bg(theme.warn_bg)
                 .border_1()
                 .border_color(theme.warn.opacity(0.35))
@@ -272,7 +288,7 @@ pub fn render_gaming_view(
                     .w_full()
                     .px(px(12.0))
                     .py(px(10.0))
-                    .rounded(px(15.0))
+                    .rounded(theme.radius(15.0))
                     .bg(theme.select.opacity(0.75))
                     .flex()
                     .flex_col()
@@ -313,7 +329,8 @@ pub fn render_gaming_view(
         } else {
             verified
         };
-        let estimates_only = !list.is_empty() && list.iter().all(|c| c.verified_tunnel_ms.is_none());
+        let estimates_only =
+            !list.is_empty() && list.iter().all(|c| c.verified_tunnel_ms.is_none());
 
         let is_connected_vpn = daemon_status.state == TunnelState::Protected;
         let base_avg = rep.baseline_direct.as_ref().map(|b| b.avg_ms);
@@ -331,7 +348,11 @@ pub fn render_gaming_view(
             daemon_status.cluster_id.as_deref() == Some(cand.cluster_id.as_str()) && idx == 0
         };
 
-        let compare_label = if is_connected_vpn { "With VPN" } else { "Best VPN" };
+        let compare_label = if is_connected_vpn {
+            "With VPN"
+        } else {
+            "Best VPN"
+        };
         let compare_ms = if is_connected_vpn {
             list.iter()
                 .enumerate()
@@ -357,7 +378,7 @@ pub fn render_gaming_view(
                 .w_full()
                 .px(px(13.0))
                 .py(px(10.0))
-                .rounded(px(16.0))
+                .rounded(theme.radius(16.0))
                 .bg(theme.panel)
                 .border_1()
                 .border_color(theme.line.opacity(0.65))
@@ -422,7 +443,7 @@ pub fn render_gaming_view(
                                             div()
                                                 .px(px(6.5))
                                                 .py(px(2.0))
-                                                .rounded(px(6.0))
+                                                .rounded(theme.radius(6.0))
                                                 .bg(if is_good {
                                                     theme.ok_bg
                                                 } else {
@@ -447,18 +468,26 @@ pub fn render_gaming_view(
                 }),
         );
 
+        if theme.is_slipstream() {
+            content = content.child(super::slipstream::comparison(base_avg, compare_ms, theme));
+        }
+
         if estimates_only {
             content = content.child(
                 div()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .rounded(px(10.0))
+                    .rounded(theme.radius(10.0))
                     .bg(theme.soft)
                     .text_size(px(12.5))
                     .text_color(theme.muted)
-                    .child("Showing estimated pings — live tunnel testing is unavailable right now"),
+                    .child(
+                        "Showing estimated pings — live tunnel testing is unavailable right now",
+                    ),
             );
         }
+
+        content = content.children(actions.take());
 
         // Candidate cards
         for (idx, cand) in list.into_iter().enumerate() {
@@ -517,20 +546,30 @@ pub fn render_gaming_view(
                 .w_full()
                 .px(px(12.0))
                 .py(px(10.0))
-                .bg(if is_conn {
-                    theme.ok.opacity(0.14)
-                } else if idx == 0 {
-                    theme.select.opacity(0.6)
-                } else {
-                    theme.panel
+                .relative()
+                .when(theme.is_slipstream(), |el| {
+                    el.child(super::slipstream::angled(
+                        theme.panel,
+                        is_conn.then_some(theme.accent),
+                        0.105,
+                    ))
                 })
-                .border_1()
-                .border_color(if is_conn {
-                    theme.ok.opacity(0.45)
-                } else if idx == 0 {
-                    theme.accent.opacity(0.35)
-                } else {
-                    theme.line.opacity(0.6)
+                .when(!theme.is_slipstream(), |el| {
+                    el.bg(if is_conn {
+                        theme.ok.opacity(0.14)
+                    } else if idx == 0 {
+                        theme.select.opacity(0.6)
+                    } else {
+                        theme.panel
+                    })
+                    .border_1()
+                    .border_color(if is_conn {
+                        theme.ok.opacity(0.45)
+                    } else if idx == 0 {
+                        theme.accent.opacity(0.35)
+                    } else {
+                        theme.line.opacity(0.6)
+                    })
                 })
                 .flex()
                 .flex_row()
@@ -547,30 +586,35 @@ pub fn render_gaming_view(
                     let r = rep_clone.clone();
                     st_cand.update(cx, |s, cx| s.connect_gaming_candidate(&c, &r, cx));
                 })
-                .child(
-                    div()
-                        .w(px(26.0))
-                        .h(px(24.0))
-                        .rounded(px(8.0))
-                        .bg(if idx == 0 {
-                            theme.accent
-                        } else {
-                            theme.soft
-                        })
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_family(FONT_MONO)
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if idx == 0 {
-                            theme.on_accent
-                        } else {
-                            theme.muted
-                        })
-                        .child(format!("#{}", idx + 1)),
-                )
+                .when(theme.is_slipstream(), |el| {
+                    el.child(
+                        super::slipstream::display(28.)
+                            .text_color(theme.accent)
+                            .child((idx + 1).to_string()),
+                    )
+                })
+                .when(!theme.is_slipstream(), |el| {
+                    el.child(
+                        div()
+                            .w(px(26.0))
+                            .h(px(24.0))
+                            .rounded(theme.radius(8.0))
+                            .bg(if idx == 0 { theme.accent } else { theme.soft })
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(FONT_MONO)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if idx == 0 {
+                                theme.on_accent
+                            } else {
+                                theme.muted
+                            })
+                            .child(format!("#{}", idx + 1)),
+                    )
+                })
                 .child(flag_badge(cc.as_deref(), 22.0, 15.0, theme))
                 .child(
                     div()
@@ -608,10 +652,7 @@ pub fn render_gaming_view(
                                 .text_size(px(14.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(ms_color)
-                                .child(format!(
-                                    "{}{rtt:.1} ms",
-                                    if has_ver { "" } else { "~" }
-                                )),
+                                .child(format!("{}{rtt:.1} ms", if has_ver { "" } else { "~" })),
                         )
                         .when(!sub_text.is_empty(), |col| {
                             col.child(
@@ -633,7 +674,11 @@ pub fn render_gaming_view(
             content = content.child(
                 div()
                     .w_full()
-                    .child(ExpressiveCard::with_radii(card, 15.0, 11.0, 9.0))
+                    .child(if theme.is_slipstream() {
+                        card.into_any_element()
+                    } else {
+                        ExpressiveCard::with_radii(card, 15.0, 11.0, 9.0).into_any_element()
+                    })
                     .with_animation(
                         ("gaming-cand-enter", idx),
                         entrance(190 + (idx.min(5) as u64) * 35),
@@ -647,7 +692,7 @@ pub fn render_gaming_view(
             div()
                 .w_full()
                 .p(px(16.0))
-                .rounded(px(18.0))
+                .rounded(theme.radius(18.0))
                 .bg(theme.panel)
                 .border_1()
                 .border_color(theme.line.opacity(0.65))
@@ -657,7 +702,7 @@ pub fn render_gaming_view(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .font_family(FONT_DISPLAY)
+                        .font_family(theme.font())
                         .text_size(px(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.ink)
@@ -675,76 +720,76 @@ pub fn render_gaming_view(
         );
     }
 
+    content = content.children(actions).children(split_card);
+
     // 5. Quiet collapsible power-user manual host/IP override (rounded hover corners + smooth reveal)
     let hover_manual = theme.soft;
-    content = content.child(
-        div()
-            .w_full()
-            .rounded(px(16.0))
-            .bg(theme.panel.opacity(0.75))
-            .border_1()
-            .border_color(theme.line.opacity(0.5))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("gaming-manual-toggle")
-                    .w_full()
-                    .px(px(13.0))
-                    .py(px(10.0))
-                    .when(manual_open, |el| el.rounded_t(px(15.0)))
-                    .when(!manual_open, |el| el.rounded(px(15.0)))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_manual))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_, _, cx| {
-                        st_manual.update(cx, HadalStore::toggle_gaming_manual);
-                    })
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted)
-                            .child("Manual server / IP override"),
-                    )
-                    .child(menu_chevron("gaming-manual-chev", manual_open, theme.muted)),
-            )
-            .when(manual_open, |card| {
-                card.child(
+    content =
+        content.child(
+            div()
+                .w_full()
+                .rounded(theme.radius(16.0))
+                .bg(theme.panel.opacity(0.75))
+                .border_1()
+                .border_color(theme.line.opacity(0.5))
+                .flex()
+                .flex_col()
+                .child(
                     div()
+                        .id("gaming-manual-toggle")
                         .w_full()
-                        .px(px(12.0))
-                        .pb(px(12.0))
+                        .px(px(13.0))
+                        .py(px(10.0))
+                        .when(manual_open, |el| el.rounded_t(theme.radius(15.0)))
+                        .when(!manual_open, |el| el.rounded(theme.radius(15.0)))
                         .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(m3_text_field(
-                            &inputs.gaming_manual_host,
-                            None,
-                            36.0,
-                            theme,
-                            window,
-                            cx,
-                        ))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_manual))
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, _, cx| {
+                            st_manual.update(cx, HadalStore::toggle_gaming_manual);
+                        })
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.muted)
-                                .child("Leave blank to auto-detect your active match server on Scan."),
+                                .child("Manual server / IP override"),
                         )
-                        .with_animation("gaming-manual-enter", entrance(180), |el, t| {
-                            el.opacity(t).relative().top(px(-4.0 * (1.0 - t)))
-                        }),
+                        .child(menu_chevron("gaming-manual-chev", manual_open, theme.muted)),
                 )
-            }),
-    );
+                .when(manual_open, |card| {
+                    card.child(
+                        div()
+                            .w_full()
+                            .px(px(12.0))
+                            .pb(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(m3_text_field(
+                                &inputs.gaming_manual_host,
+                                None,
+                                36.0,
+                                theme,
+                                window,
+                                cx,
+                            ))
+                            .child(div().text_size(px(12.5)).text_color(theme.muted).child(
+                                "Leave blank to auto-detect your active match server on Scan.",
+                            ))
+                            .with_animation("gaming-manual-enter", entrance(180), |el, t| {
+                                el.opacity(t).relative().top(px(-4.0 * (1.0 - t)))
+                            }),
+                    )
+                }),
+        );
 
     div()
         .id("gaming-view-scroll")
@@ -754,7 +799,7 @@ pub fn render_gaming_view(
         .px(px(14.0))
         .pt(px(12.0))
         .child(content)
-        .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.gaming))
+        .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.gaming, theme))
         .into_any_element()
 }
 
@@ -783,12 +828,13 @@ pub fn render_game_picker_overlay(
         .max_h(px(260.0))
         .overflow_y_scroll()
         .p(px(6.0))
-        .rounded(px(12.0 + 7.0 * progress))
+        .pr(px(14.))
+        .rounded(theme.radius(12.0 + 7.0 * progress))
         .opacity(progress)
         .bg(theme.surface)
         .border_1()
         .border_color(theme.frame)
-        .shadow_lg()
+        .when(!theme.is_slipstream(), |el| el.shadow_lg())
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -806,7 +852,7 @@ pub fn render_game_picker_overlay(
                 .h(px(40.0))
                 .flex_none()
                 .px(px(12.0))
-                .rounded(px(11.0))
+                .rounded(theme.radius(11.0))
                 .when(is_sel, |el| el.bg(theme.select))
                 .flex()
                 .flex_row()
@@ -833,7 +879,9 @@ pub fn render_game_picker_overlay(
                         .text_color(if is_sel { theme.accent } else { theme.ink })
                         .child(game.name),
                 )
-                .when(is_sel, |el| el.child(hadal_icon("check", 15.0, theme.accent))),
+                .when(is_sel, |el| {
+                    el.child(hadal_icon("check", 15.0, theme.accent))
+                }),
         );
     }
 
@@ -856,7 +904,7 @@ pub fn render_game_picker_overlay(
                     .anchor(Anchor::TopLeft)
                     .offset(point(px(0.0), px(7.0 * progress)))
                     .snap_to_window_with_margin(px(8.0))
-                    .child(list),
+                    .child(SmoothScroll::compact(list, theme)),
             )
             .when(!open, |layer| {
                 layer.child(div().absolute().inset_0().occlude())

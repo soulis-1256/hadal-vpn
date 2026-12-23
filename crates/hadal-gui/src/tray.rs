@@ -258,14 +258,14 @@ pub async fn handle_tray_menu_action(
         "quit" => presenter.exit_app(),
         "disconnect" => {
             let env = controller.fetch_envelope().await;
-            let keep_killswitch = if env.reachable
-                && env.status.state == TunnelState::KillswitchLocked
-            {
-                false
+            if !env.reachable {
+                return;
+            }
+            if env.status.state == TunnelState::KillswitchLocked {
+                presenter.request_killswitch_unlock();
             } else {
-                controller.get_settings().killswitch
-            };
-            let _ = controller.disconnect_tunnel(keep_killswitch).await;
+                let _ = controller.disconnect_tunnel(env.status.killswitch).await;
+            }
         }
         "quick_connect" => {
             let _ = controller.quick_connect().await;

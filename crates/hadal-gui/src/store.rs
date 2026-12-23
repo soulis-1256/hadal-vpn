@@ -7,7 +7,7 @@ use gpui::{App, ClipboardItem, Context, Entity, ScrollHandle};
 use hadal_core::auth::{AuthResponse, RemoteCodeResponse, UserMe};
 use hadal_core::{
     AppSettings, AutoConnectMode, Cluster, DaemonStatus, DesktopAppEntry, EndpointCandidate,
-    GameProfile, GamingScanReport, SplitAppStatus, SplitMode, SplitTunnelConfig, TunnelState,
+    GameProfile, GamingScanReport, Skin, SplitAppStatus, SplitMode, SplitTunnelConfig, TunnelState,
     UserLocation, builtin_games,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -76,6 +76,12 @@ pub enum Route {
     SplitTunnel,
     AddApp,
     About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Confirmation {
+    Split(SplitMode),
+    Killswitch { enable: bool, tunnel: TunnelState },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,6 +288,7 @@ pub struct HadalStore {
     // Tunnel operation state
     pub tunnel_busy: bool,
     pub connecting_cluster_id: Option<String>,
+    pub(crate) confirmation: Option<Confirmation>,
     pub killswitch_pending: Option<(u64, bool)>,
     killswitch_req_seq: u64,
 
@@ -312,7 +319,7 @@ impl HadalStore {
     ) -> Self {
         let settings = controller.get_settings();
         let palette = if settings.matugen {
-            dux_palette()
+            dux_palette(settings.skin)
         } else {
             None
         };
@@ -348,6 +355,7 @@ impl HadalStore {
             servers_syncing: false,
             tunnel_busy: false,
             connecting_cluster_id: None,
+            confirmation: None,
             killswitch_pending: None,
             killswitch_req_seq: 0,
             gaming_run_mode: GamingRunMode::Idle,
@@ -367,22 +375,21 @@ impl HadalStore {
 
     #[must_use]
     pub fn is_dark(&self) -> bool {
-        if self.settings.matugen
-            && let Some((dark, _)) = self.palette
-        {
-            return dark;
-        }
-        self.settings.dark_mode
+        self.theme().dark
     }
 
     #[must_use]
     pub fn theme(&self) -> HadalTheme {
         if self.settings.matugen
             && let Some((_, theme)) = self.palette
+            && theme.skin == self.settings.skin
         {
             return theme;
         }
-        HadalTheme::resolve(self.settings.dark_mode)
+        match self.settings.skin {
+            Skin::MaterialExpressive => HadalTheme::resolve(self.settings.dark_mode),
+            Skin::Slipstream => HadalTheme::slipstream(),
+        }
     }
 
     #[must_use]
@@ -397,6 +404,7 @@ impl HadalStore {
         }
         // Forward navigation always starts the destination screen at the top,
         // while keeping parent routes on the stack untouched for Back restoration.
+        self.confirmation = None;
         self.scrolls.reset(route);
         self.route_stack.push(route);
         match route {
@@ -410,6 +418,7 @@ impl HadalStore {
     pub fn pop_route(&mut self, cx: &mut Context<Self>) -> bool {
         self.game_picker_open = false;
         if self.route_stack.len() > 1 {
+            self.confirmation = None;
             if let Some(popped) = self.route_stack.pop() {
                 self.scrolls.reset(popped);
             }
@@ -422,6 +431,7 @@ impl HadalStore {
 
     pub fn pop_to_home(&mut self, cx: &mut Context<Self>) {
         self.game_picker_open = false;
+        self.confirmation = None;
         while self.route_stack.len() > 1 {
             if let Some(popped) = self.route_stack.pop() {
                 self.scrolls.reset(popped);
@@ -527,12 +537,31 @@ impl HadalStore {
 
     // ── Theme & Matugen (Dux Shell) Sync ────────────────────────────────────────────────────
 
-    pub fn toggle_dark_mode(&mut self, cx: &mut Context<Self>) {
-        self.settings.dark_mode = !self.settings.dark_mode;
-        if self.settings.matugen {
-            self.settings.matugen = false;
-            self.palette = None;
+    pub fn set_skin(&mut self, skin: Skin, cx: &mut Context<Self>) {
+        if self.settings.skin == skin {
+            return;
         }
+        let mut next = self.settings.clone();
+        next.skin = skin;
+        if let Err(err) = self.controller.save_local_settings(&next) {
+            self.show_toast(err, true, cx);
+            return;
+        }
+        self.settings = next;
+        self.palette = self.settings.matugen.then(|| dux_palette(skin)).flatten();
+        self.scrolls.reset(Route::Home);
+        self.scrolls.reset(Route::Settings);
+        let theme = self.theme();
+        apply_palette(theme.dark, &theme, cx);
+        sync_tray_theme(self.daemon.status.state, &theme, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_dark_mode(&mut self, cx: &mut Context<Self>) {
+        if self.settings.matugen || self.settings.skin == Skin::Slipstream {
+            return;
+        }
+        self.settings.dark_mode = !self.settings.dark_mode;
         let _ = self.controller.save_local_settings(&self.settings);
         let theme = self.theme();
         apply_palette(self.is_dark(), &theme, cx);
@@ -543,7 +572,7 @@ impl HadalStore {
     pub fn toggle_matugen(&mut self, cx: &mut Context<Self>) {
         self.settings.matugen = !self.settings.matugen;
         self.palette = if self.settings.matugen {
-            dux_palette()
+            dux_palette(self.settings.skin)
         } else {
             None
         };
@@ -562,7 +591,7 @@ impl HadalStore {
         let mut changed = false;
 
         if self.settings.matugen
-            && let Some(next_pal) = dux_palette()
+            && let Some(next_pal) = dux_palette(self.settings.skin)
             && self.palette != Some(next_pal)
         {
             self.palette = Some(next_pal);
@@ -764,6 +793,7 @@ impl HadalStore {
     pub fn set_location_query(&mut self, query: String, cx: &mut Context<Self>) {
         if self.location_query != query {
             self.location_query = query;
+            self.scrolls.reset(Route::Home);
             cx.notify();
         }
     }
@@ -771,8 +801,14 @@ impl HadalStore {
     pub fn set_location_filter(&mut self, filter: NodeFilter, cx: &mut Context<Self>) {
         if self.location_filter != filter {
             self.location_filter = filter;
+            self.scrolls.reset(Route::Home);
             cx.notify();
         }
+    }
+
+    #[must_use]
+    pub fn country_is_open(&self, country: &str) -> bool {
+        !self.location_query.trim().is_empty() || self.expanded_countries.contains(country)
     }
 
     pub fn toggle_country_expanded(&mut self, country: &str, cx: &mut Context<Self>) {
@@ -821,6 +857,15 @@ impl HadalStore {
         });
     }
 
+    /// Serialize Home tunnel and lock requests so a disconnect cannot race a
+    /// change to the blocking policy.
+    pub(crate) fn home_actions_disabled(&self) -> bool {
+        !self.daemon.reachable
+            || self.tunnel_busy
+            || self.killswitch_pending.is_some()
+            || self.daemon.status.state == TunnelState::Connecting
+    }
+
     pub fn quick_connect(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected_cluster().map(|c| c.id.clone()) else {
             self.show_toast("Server list empty — refresh servers first.", true, cx);
@@ -830,7 +875,7 @@ impl HadalStore {
     }
 
     pub fn disconnect(&mut self, keep_killswitch: bool, cx: &mut Context<Self>) {
-        if self.tunnel_busy {
+        if self.tunnel_busy || self.killswitch_pending.is_some() || !self.daemon.reachable {
             return;
         }
         self.tunnel_busy = true;
@@ -859,7 +904,42 @@ impl HadalStore {
         )
     }
 
-    pub fn toggle_killswitch(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    fn killswitch_change(&self) -> Option<Confirmation> {
+        (!self.home_actions_disabled()).then(|| Confirmation::Killswitch {
+            enable: !self.effective_killswitch_checked(),
+            tunnel: self.daemon.status.state,
+        })
+    }
+
+    pub fn request_killswitch_change(&mut self, cx: &mut Context<Self>) {
+        if let Some(change) = self.killswitch_change() {
+            self.game_picker_open = false;
+            self.confirmation = Some(change);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn cancel_confirmation(&mut self, cx: &mut Context<Self>) {
+        if self.confirmation.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn confirm(&mut self, change: Confirmation, cx: &mut Context<Self>) {
+        if self.confirmation != Some(change) {
+            return;
+        }
+        self.cancel_confirmation(cx);
+        match change {
+            Confirmation::Split(mode) => self.set_split_mode(mode, cx),
+            Confirmation::Killswitch { enable, .. } if self.killswitch_change() == Some(change) => {
+                self.toggle_killswitch(enable, cx);
+            }
+            Confirmation::Killswitch { .. } => {}
+        }
+    }
+
+    fn toggle_killswitch(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let prev = self.settings.clone();
         self.killswitch_req_seq = self.killswitch_req_seq.wrapping_add(1);
         let seq = self.killswitch_req_seq;
@@ -875,6 +955,14 @@ impl HadalStore {
             let res = ctrl.set_killswitch(enabled, ipv6, lan).await;
             let _ = tx.send(AsyncUiEvent::KillswitchDone { seq, prev, res });
         });
+    }
+
+    // A daemon reply can arrive after the user has changed appearance locally.
+    fn restore_network_settings(&mut self, mut settings: AppSettings) {
+        settings.skin = self.settings.skin;
+        settings.dark_mode = self.settings.dark_mode;
+        settings.matugen = self.settings.matugen;
+        self.settings = settings;
     }
 
     pub fn update_settings(&mut self, mutate: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) {
@@ -1069,6 +1157,10 @@ impl HadalStore {
     }
 
     pub fn set_split_mode(&mut self, mode: SplitMode, cx: &mut Context<Self>) {
+        if self.settings.split_tunnel.mode == mode {
+            return;
+        }
+        self.scrolls.reset(Route::SplitTunnel);
         self.update_settings(
             |s| {
                 s.split_tunnel.mode = mode;
@@ -1163,7 +1255,7 @@ impl HadalStore {
                 self.settings = settings;
                 self.games = games;
                 self.palette = if self.settings.matugen {
-                    dux_palette()
+                    dux_palette(self.settings.skin)
                 } else {
                     None
                 };
@@ -1316,7 +1408,7 @@ impl HadalStore {
                         };
                     }
                     Err(err) => {
-                        self.settings = prev;
+                        self.restore_network_settings(prev);
                         self.show_toast(err, true, cx);
                     }
                 }
@@ -1324,7 +1416,7 @@ impl HadalStore {
             AsyncUiEvent::SettingsSaved(res) => match res {
                 Ok(saved) => {
                     let mode = saved.split_tunnel.mode;
-                    self.settings = saved;
+                    self.restore_network_settings(saved);
                     if mode != SplitMode::Off {
                         self.refresh_split_statuses(Some(mode));
                     }
@@ -1391,6 +1483,12 @@ impl HadalStore {
                 // Handled in `spawn_store_pump` before reaching `apply_async_event`.
                 return;
             }
+        }
+        // A tunnel transition can change the consequences of the requested action.
+        if matches!(self.confirmation, Some(Confirmation::Killswitch { .. }))
+            && self.confirmation != self.killswitch_change()
+        {
+            self.confirmation = None;
         }
         cx.notify();
     }

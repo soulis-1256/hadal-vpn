@@ -1,18 +1,18 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnimationExt, AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, SpringAnimation, SpringConfig,
+    AnimationExt, AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use hadal_core::{DesktopAppEntry, SplitAppStatus, SplitMode};
 
-use crate::store::{HadalStore, Route, apps_for_split_mode};
+use crate::store::{Confirmation, HadalStore, Route, apps_for_split_mode};
 use crate::theme::HadalTheme;
 use crate::views::motion::{SmoothScroll, entrance};
 use crate::views::{
-    PopoverInputs, icon_btn, icon_btn_spinning, m3_switch, m3_text_field, pill_btn, setting_row,
-    settings_section, settings_segment,
+    HadalAppView, PopoverInputs, icon_btn, icon_btn_spinning, m3_switch, m3_text_field, pill_btn,
+    setting_row, settings_section,
 };
 
 /// Material 3 Expressive Split Tunneling view.
@@ -20,7 +20,7 @@ use crate::views::{
 pub fn render_split_tunnel_view(
     store: &Entity<HadalStore>,
     theme: &HadalTheme,
-    cx: &App,
+    cx: &Context<HadalAppView>,
 ) -> AnyElement {
     let state = store.read(cx);
     let mode = state.settings.split_tunnel.mode;
@@ -47,22 +47,27 @@ pub fn render_split_tunnel_view(
         })
         .collect();
 
-    let mode_chips = render_split_mode_chips(store, mode, theme);
+    let mode_chips = render_split_mode_chips(mode, theme, cx);
 
-    let mut content = div()
+    let content = div()
         .w_full()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .pb(px(16.0))
+        .py(px(12.))
+        .gap(px(12.))
         .child(
             div()
+                .debug_selector(|| "split-policy".into())
+                .px(px(14.))
+                .flex_none()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(6.))
                 .child(
                     div()
-                        .pl(px(6.0))
+                        .pl(px(6.))
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted)
@@ -73,9 +78,9 @@ pub fn render_split_tunnel_view(
 
     let mode_body: AnyElement = if mode == SplitMode::Off {
         div()
-            .w_full()
+            .mx(px(14.))
             .p(px(16.0))
-            .rounded(px(18.0))
+            .rounded(theme.radius(18.0))
             .bg(theme.panel)
             .text_center()
             .text_size(px(13.5))
@@ -93,7 +98,7 @@ pub fn render_split_tunnel_view(
             div()
                 .w_full()
                 .p(px(16.0))
-                .rounded(px(18.0))
+                .rounded(theme.radius(18.0))
                 .bg(theme.panel)
                 .text_center()
                 .text_size(px(13.5))
@@ -101,7 +106,7 @@ pub fn render_split_tunnel_view(
                 .child("No applications assigned to this policy yet.")
                 .into_any_element()
         } else {
-            let mut seg = settings_segment(theme);
+            let mut seg = super::switch_group(theme);
             for (idx, app) in entries.into_iter().enumerate() {
                 let dot_color = if app.in_split_slice {
                     theme.ok
@@ -133,8 +138,12 @@ pub fn render_split_tunnel_view(
                     div()
                         .w_full()
                         .px(px(13.0))
-                        .py(px(10.0))
-                        .when(idx > 0, |el| {
+                        .py(px(8.0))
+                        .relative()
+                        .when(theme.is_slipstream(), |el| {
+                            el.child(super::slipstream::angled(theme.panel, None, 0.105))
+                        })
+                        .when(idx > 0 && !theme.is_slipstream(), |el| {
                             el.border_t_1().border_color(theme.line.opacity(0.65))
                         })
                         .flex()
@@ -144,7 +153,7 @@ pub fn render_split_tunnel_view(
                         .child(
                             div()
                                 .size(px(8.0))
-                                .rounded_full()
+                                .rounded(theme.radius(4.0))
                                 .bg(dot_color)
                                 .flex_none(),
                         )
@@ -173,6 +182,7 @@ pub fn render_split_tunnel_view(
                         )
                         .when(!app.running, |row| {
                             row.child(pill_btn(
+                                theme,
                                 SharedString::from(format!("split-launch-{idx}")),
                                 "Launch",
                                 None,
@@ -189,6 +199,7 @@ pub fn render_split_tunnel_view(
                             ))
                         })
                         .child(icon_btn(
+                            theme,
                             SharedString::from(format!("split-remove-{idx}")),
                             "close",
                             30.0,
@@ -209,90 +220,110 @@ pub fn render_split_tunnel_view(
         };
 
         let st_add = store.clone();
+        let apps = div()
+            .id("split-apps-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(14.))
+            .child(list_widget);
         div()
             .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(6.))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .pl(px(6.0))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted)
-                            .child(heading),
-                    )
-                    .child(list_widget),
+                    .flex_none()
+                    .pl(px(20.))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child(heading),
             )
-            .child(pill_btn(
-                "split-open-add",
-                "Add Application",
-                Some("plus"),
-                40.0,
-                theme.accent,
-                theme.on_accent,
-                None,
-                theme.accent_hover,
-                false,
-                move |_, _, cx| {
-                    st_add.update(cx, |s, cx| s.open_route(Route::AddApp, cx));
-                },
-            ))
+            .child(SmoothScroll::retained(apps, &state.scrolls.split_tunnel, theme))
+            .child(
+                div()
+                    .debug_selector(|| "split-add".into())
+                    .px(px(14.))
+                    .flex_none()
+                    .mt(px(6.))
+                    .child(pill_btn(
+                        theme,
+                        "split-open-add",
+                        "Add Application",
+                        Some("plus"),
+                        40.,
+                        theme.accent,
+                        theme.on_accent,
+                        None,
+                        theme.accent_hover,
+                        false,
+                        move |_, _, cx| {
+                            st_add.update(cx, |s, cx| s.open_route(Route::AddApp, cx));
+                        },
+                    )),
+            )
             .into_any_element()
     };
 
-    content = content.child(
-        div()
-            .w_full()
-            .child(mode_body)
-            .with_animation(("split-mode-body", mode as usize), entrance(190), |el, t| {
-                el.opacity(t).relative().top(px(6.0 * (1.0 - t)))
-            }),
-    );
-
-    div()
-        .id("split-view-scroll")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .px(px(14.0))
-        .pt(px(12.0))
-        .child(content)
-        .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.split_tunnel))
+    content
+        .child(
+            div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(mode_body)
+                .with_animation(
+                    ("split-mode-body", mode as usize),
+                    entrance(190),
+                    |el, t| el.opacity(t).relative().top(px(6.0 * (1.0 - t))),
+                ),
+        )
         .into_any_element()
 }
 
+pub(super) fn mode_label(mode: SplitMode) -> &'static str {
+    match mode {
+        SplitMode::Off => "Off",
+        SplitMode::Bypass => "Bypass VPN",
+        SplitMode::OnlyVpn => "Route via VPN",
+    }
+}
+
 fn render_split_mode_chips(
-    store: &Entity<HadalStore>,
     active: SplitMode,
     theme: &HadalTheme,
-) -> impl IntoElement {
+    cx: &Context<HadalAppView>,
+) -> impl IntoElement + use<> {
+    let square = theme.is_slipstream();
     let (rest, hover, accent, muted, on_accent) = (
         theme.panel,
         theme.soft,
-        theme.accent,
+        if square { theme.ink } else { theme.accent },
         theme.muted,
-        theme.on_accent,
+        if square {
+            theme.surface
+        } else {
+            theme.on_accent
+        },
     );
     let mut row = div().w_full().flex().flex_row().items_center().gap(px(6.0));
-    for (idx, (target, label)) in [
-        (SplitMode::Off, "Off"),
-        (SplitMode::Bypass, "Bypass VPN"),
-        (SplitMode::OnlyVpn, "Route via VPN"),
-    ]
-    .into_iter()
-    .enumerate()
+    for (idx, target) in [SplitMode::Off, SplitMode::Bypass, SplitMode::OnlyVpn]
+        .into_iter()
+        .enumerate()
     {
-        let st = store.clone();
+        let label = mode_label(target);
         let selected = target == active;
         row = row.child(
             div()
                 .id(("split-mode-chip", idx))
+                .debug_selector(|| label.to_owned())
+                .aria_selected(selected)
                 .flex_1()
                 .h(px(36.0))
                 .px(px(8.0))
@@ -302,18 +333,22 @@ fn render_split_mode_chips(
                 .justify_center()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
-                .when(!selected, |chip| chip.hover(move |s| s.bg(hover)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    st.update(cx, |s, cx| s.set_split_mode(target, cx));
+                .when(!selected, |chip| {
+                    chip.cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.store.update(cx, |s, cx| {
+                                s.confirmation = Some(Confirmation::Split(target));
+                                cx.notify();
+                            });
+                        }))
                 })
                 .with_spring(
                     ("split-chip-shape", idx),
                     SpringAnimation::new(SpringConfig::new(1024.0, 64.0, 1.0)).to(selected),
                     move |chip, phase| {
                         let fg = phase.interpolate(muted, on_accent);
-                        chip.rounded(px(17.0 - 6.0 * phase.0))
+                        chip.rounded(px(if square { 0.0 } else { 17.0 - 6.0 * phase.0 }))
                             .bg(phase.interpolate(rest, accent))
                             .text_color(fg)
                             .child(label)
@@ -399,6 +434,7 @@ pub fn render_add_app_view(
                             .right(px(6.0))
                             .top(px(6.0))
                             .child(icon_btn(
+                                theme,
                                 "add-app-clear",
                                 "close",
                                 24.0,
@@ -416,6 +452,7 @@ pub fn render_add_app_view(
                 }),
         )
         .child(icon_btn_spinning(
+            theme,
             "add-app-rescan",
             "sync",
             36.0,
@@ -440,6 +477,7 @@ pub fn render_add_app_view(
         let cmd_add = cmd.clone();
         let st_custom = store.clone();
         list = list.child(pill_btn(
+            theme,
             "add-custom-cmd",
             format!("Add custom command \"{cmd}\""),
             Some("plus"),
@@ -465,7 +503,7 @@ pub fn render_add_app_view(
             div()
                 .w_full()
                 .p(px(16.0))
-                .rounded(px(18.0))
+                .rounded(theme.radius(18.0))
                 .bg(theme.panel)
                 .text_center()
                 .text_size(px(13.5))
@@ -477,7 +515,7 @@ pub fn render_add_app_view(
             div()
                 .w_full()
                 .p(px(16.0))
-                .rounded(px(18.0))
+                .rounded(theme.radius(18.0))
                 .bg(theme.panel)
                 .text_center()
                 .text_size(px(13.5))
@@ -487,7 +525,7 @@ pub fn render_add_app_view(
     }
 
     if !running.is_empty() {
-        let mut seg = settings_segment(theme);
+        let mut seg = super::switch_group(theme);
         for (idx, app) in running.into_iter().enumerate() {
             let checked = selected_apps.contains(&app.id) || selected_apps.contains(&app.bin);
             let id = app.id.clone();
@@ -518,7 +556,7 @@ pub fn render_add_app_view(
     }
 
     if !installed.is_empty() {
-        let mut seg = settings_segment(theme);
+        let mut seg = super::switch_group(theme);
         for (idx, app) in installed.into_iter().enumerate() {
             let checked = selected_apps.contains(&app.id) || selected_apps.contains(&app.bin);
             let id = app.id.clone();
@@ -570,7 +608,7 @@ pub fn render_add_app_view(
                 .overflow_y_scroll()
                 .px(px(14.0))
                 .child(list)
-                .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.add_app)),
+                .map(|pane| SmoothScroll::retained(pane, &store.read(cx).scrolls.add_app, theme)),
         )
         .into_any_element()
 }

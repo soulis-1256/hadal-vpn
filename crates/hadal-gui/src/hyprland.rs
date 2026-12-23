@@ -146,10 +146,13 @@ pub fn build_popover_rule_lua(initial_pos: Option<(i32, i32)>) -> String {
             float = true, \
             pin = true, \
             border_size = 0, \
-            rounding = 23, \
-            opaque = true, \
+            rounding = 0, \
+            opaque = false, \
+            no_shadow = true, \
             no_blur = true, \
             tag = \"+nobar\", \
+            min_size = {{ {POPOVER_W}, {POPOVER_H} }}, \
+            max_size = {{ {POPOVER_W}, {POPOVER_H} }}, \
             size = {{ {POPOVER_W}, {POPOVER_H} }}{move_field} \
         }} \
         if hl.plugin and hl.plugin.hyprbars then \
@@ -479,6 +482,20 @@ pub fn install_popover_rule(initial_pos: Option<(i32, i32)>) {
     HyprlandController::new(Arc::new(SystemHyprlandTransport)).install_popover_rule(initial_pos);
 }
 
+/// A forced Hyprland resize can change the layout box even after GPUI
+/// restores its buffer. Only correct our own floating window, without moving
+/// it to the tray or stealing focus.
+pub(crate) fn restore_popover_size() {
+    let pid = std::process::id();
+    SystemHyprlandTransport.eval_lua(&format!(
+        "local w = hl.get_window('pid:{pid}') \
+         if w and w.mapped and w.floating and w.class == '{POPOVER_APP_ID}' \
+            and (w.size.x ~= {POPOVER_W} or w.size.y ~= {POPOVER_H}) then \
+           hl.dispatch(hl.dsp.window.resize({{ x = {POPOVER_W}, y = {POPOVER_H}, relative = false, window = w }})) \
+         end"
+    ));
+}
+
 /// Polls briefly after mapping `hadal-gui` and snaps its exact size, tray coordinates,
 /// `+nobar` tag, and focus via Hyprland Lua dispatch (matching LightNote's `snap_popover_window_async`).
 pub fn snap_popover_window_async(pos: (i32, i32), tokio: &tokio::runtime::Handle) {
@@ -580,6 +597,15 @@ mod tests {
         let lua = build_popover_rule_lua(Some((100, 200)));
         assert!(lua.contains("if hl.plugin and hl.plugin.hyprbars then"));
         assert!(lua.contains("rule[\"hyprbars:no_bar\"] = true"));
+        for rule in [lua.as_str(), include_str!("../../../contrib/hyprland-hadal.lua")] {
+            for key in ["min_size", "max_size"] {
+                assert!(rule.contains(&format!("{key} = {{ {POPOVER_W}, {POPOVER_H} }}")));
+            }
+            assert!(rule.contains("rounding = 0"));
+            assert!(rule.contains("opaque = false"));
+            assert!(rule.contains("no_shadow = true"));
+            assert!(rule.contains("no_blur = true"));
+        }
         assert!(lua.contains("tag = \"+nobar\""));
         assert!(lua.contains("move = \"100 200\""));
         assert!(lua.contains("hadal-gui|Hadal-gui|com\\\\.hadalvpn\\\\.app"));

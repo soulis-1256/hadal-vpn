@@ -8,7 +8,7 @@
   A fast, native Linux WireGuard client for Surfshark — with a desktop tray app, CLI, persistent killswitch, per-app split tunneling, and automatic gaming route optimization.
 </p>
 
-![Hadal VPN — Locations, Gaming Boost, Split Tunneling, and Settings](assets/hadal-preview.png)
+![Hadal VPN (Slipstream) — Home, Gaming Boost, and Split Tunneling](assets/hadal-slipstream.png)
 
 > **Unofficial Client:** Hadal VPN is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Surfshark B.V.
 >
@@ -22,8 +22,24 @@
 - **Persistent killswitch & leak protection** — blocks non-VPN IPv4, IPv6, and DNS traffic if the tunnel drops, arms before your network comes online on boot, and keeps local LAN / DHCP working when enabled.
 - **Per-app split tunneling** — choose apps to bypass the VPN (or route exclusively through it), automatically tracking newly launched apps and their child processes.
 - **Gaming Boost** — detects your live game match server, benchmarks nearby WireGuard servers against it, and connects to the lowest-latency route (with optional game-only routing).
-- **Tray app & CLI** — lightweight Rust desktop popover (`hadal-gui`) with dark/light modes and optional live Dux / Matugen theme sync, backed by a full terminal client (`hadal-cli`) and background service (`hadald`).
+- **Tray app & CLI** — lightweight Rust desktop popover (`hadal-gui`) with **Slipstream** and **Material Expressive** skins, dark/light modes, and live Dux / Matugen theme sync, backed by a full terminal client (`hadal-cli`) and background service (`hadald`).
 - **Passwordless login** — authenticates using Surfshark's 6-character Quick Pair code; your Surfshark password is never entered or stored.
+
+---
+
+## Skins & Personalization
+
+**Slipstream** (shown above) is the default on fresh installs, combining chamfered geometry, condensed typography, and a vertical navigation rail in Hadal's blue and yellow palette. You can switch anytime in **Settings → Appearance → Skin** to **Material Expressive** (preserved automatically for existing installs):
+
+![Hadal VPN (Material Expressive) — Home, Gaming Boost, and Split Tunneling](assets/hadal-material.png)
+
+### Personalization
+
+Material Expressive supports both dark and light modes, and both skins can follow your desktop colors live via **Dux / Matugen** sync:
+
+<p align="center">
+  <img src="assets/hadal-personalization.png" width="66%" alt="Hadal VPN Personalization — Material Light Settings and Dux Matugen-synced Slipstream Home" />
+</p>
 
 ---
 
@@ -76,7 +92,19 @@ For local development against a running `hadald`:
 
 Launch **Hadal VPN** from your app launcher or click the system tray icon (`Esc` or `-` minimizes back to the tray).
 
-On Hyprland, floating and tray-snapping rules are applied automatically at startup; you can also include [contrib/hyprland-hadal.lua](contrib/hyprland-hadal.lua) directly in your config.
+Choose a skin from **Settings → Appearance → Skin**. **Slipstream** is the default for fresh installs, while existing settings keep **Material Expressive**. Dux Matugen follows your desktop colors in both skins and controls Material’s Dark mode. Turn sync off to switch Material between light and dark manually. **Slipstream** always uses its dark palette, with blue and yellow as its defaults when sync is off.
+
+Both skins show live ping beside the IP on Home. Hadal probes `1.1.1.1` about once a second using the active VPN interface when connected and the normal route when disconnected. The reading disappears while locked or when a probe fails.
+
+**Connect** uses the displayed server, even while locked. The separate **Killswitch** control shares the **Killswitch + DNS Lock** setting. Hadal asks for confirmation before turning the lock on or off, including when you unlock from the tray. When enabled, **Disconnect** keeps non-VPN traffic blocked.
+
+Expand a country to choose a city. Both skins remember the same open countries. Search automatically expands matches. Slipstream shows the city count and lowest load for each country. A fresh **Boost** scan ranks the matching servers for your game. A `~` marks an estimate. Use **Connect Best** in Boost for game-only routing.
+
+Scrollable lists show a draggable scrollbar. Middle-click and move up or down to scroll automatically. Move farther to scroll faster. Click again or press Esc to stop. You can also hold the middle button as you move and release it to stop.
+
+In **Split Tunneling**, the app list scrolls independently of the policy controls and **Add Application**. Changing the mode requires confirmation. Cancel or press Esc to keep the current mode.
+
+On Hyprland, the app applies floating, fixed-size and tray-snapping rules at startup. You can also include [contrib/hyprland-hadal.lua](contrib/hyprland-hadal.lua) directly in your config.
 
 ### CLI
 
