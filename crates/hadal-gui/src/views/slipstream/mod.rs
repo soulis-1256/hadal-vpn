@@ -218,6 +218,7 @@ pub(super) fn shell(
         .flex()
         .flex_col()
         .relative();
+    let update_available = store.read(cx).update_available();
     for (dest, name, path) in [
         (Route::Home, "Home", "rail/home.svg"),
         (Route::Gaming, "Gaming Boost", "rail/boost.svg"),
@@ -226,6 +227,7 @@ pub(super) fn shell(
     ] {
         let st = store.clone();
         let selected = dest == tab;
+        let show_dot = dest == Route::Settings && update_available && !selected;
         let hover = theme.panel;
         let bottom_left = dest == Route::Settings;
         rail = rail.child(
@@ -275,7 +277,17 @@ pub(super) fn shell(
                         } else {
                             theme.muted
                         }),
-                ),
+                )
+                .when(show_dot, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(10.))
+                            .right(px(10.))
+                            .size(px(7.))
+                            .bg(theme.accent),
+                    )
+                }),
         );
     }
     let title = match route {
@@ -366,27 +378,6 @@ pub(super) fn shell(
                 ),
         )
         .into_any_element()
-}
-
-pub(super) fn comparison(direct: Option<f64>, vpn: Option<f64>, theme: &HadalTheme) -> Div {
-    let mut bars = div().flex().flex_col().gap(px(5.));
-    let max = direct
-        .unwrap_or_default()
-        .max(vpn.unwrap_or_default())
-        .max(0.1);
-    for (i, (value, color)) in [(direct, theme.danger), (vpn, theme.accent)]
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(value) = value {
-            bars = bars.child(div().h(px(12.)).bg(color).with_animation(
-                ("ping-bar", i),
-                super::motion::entrance(900),
-                move |el, t| el.w(relative(t * (value / max) as f32)),
-            ));
-        }
-    }
-    bars
 }
 
 #[cfg(test)]

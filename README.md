@@ -20,16 +20,16 @@
 
 - **Native kernel WireGuard** — fast, low-overhead tunnels with automatic MTU tuning so connections don't stall on PPPoE or constrained networks.
 - **Persistent killswitch & leak protection** — blocks non-VPN IPv4, IPv6, and DNS traffic if the tunnel drops, arms before your network comes online on boot, and keeps local LAN / DHCP working when enabled.
-- **Per-app split tunneling** — choose apps to bypass the VPN (or route exclusively through it), automatically tracking newly launched apps and their child processes.
-- **Gaming Boost** — detects your live game match server, benchmarks nearby WireGuard servers against it, and connects to the lowest-latency route (with optional game-only routing).
-- **Tray app & CLI** — lightweight Rust desktop popover (`hadal-gui`) with **Slipstream** and **Material Expressive** skins, dark/light modes, and live Dux / Matugen theme sync, backed by a full terminal client (`hadal-cli`) and background service (`hadald`).
+- **Per-app split tunneling** — starts off by default (all apps use the VPN); optionally choose apps to bypass the VPN or route exclusively through it, automatically tracking newly launched apps and their child processes.
+- **Gaming Boost** — detects your live game match server, streams live scan progress with instant cancellation, benchmarks nearby WireGuard relays against Direct in a 2-color comparison, and connects only when a VPN route actually beats Direct (with optional game-only routing).
+- **Tray app & CLI** — lightweight Rust desktop popover (`hadal-gui`) with **Slipstream** and **Material Expressive** skins, dark/light modes, live Dux / Matugen theme sync, and built-in GitHub Releases self-updates, backed by a full terminal client (`hadal-cli`) and background service (`hadald`).
 - **Passwordless login** — authenticates using Surfshark's 6-character Quick Pair code; your Surfshark password is never entered or stored.
 
 ---
 
 ## Skins & Personalization
 
-**Slipstream** (shown above) is the default on fresh installs, combining chamfered geometry, condensed typography, and a vertical navigation rail in Hadal's blue and yellow palette. You can switch anytime in **Settings → Appearance → Skin** to **Material Expressive** (preserved automatically for existing installs):
+**Slipstream** (shown above) is the default skin, combining chamfered geometry, condensed typography, and a vertical navigation rail in Hadal's blue and yellow palette. You can switch anytime in **Settings → Appearance → Skin** to **Material Expressive**:
 
 ![Hadal VPN (Material Expressive) — Home, Gaming Boost, and Split Tunneling](assets/hadal-material.png)
 
@@ -49,10 +49,15 @@ Material Expressive supports both dark and light modes, and both skins can follo
 
 Download the latest release from [GitHub Releases](https://github.com/soulis-1256/hadal-vpn/releases):
 
+- **Recommended (any systemd distro, with one-click in-app self-updates):**
+  ```bash
+  curl -fsSL https://github.com/soulis-1256/hadal-vpn/releases/latest/download/install.sh | bash -s -- --from-release
+  ```
 - **Arch / CachyOS:** `sudo pacman -U ./hadal-vpn-*.pkg.tar.zst`
 - **Debian / Ubuntu:** `sudo apt install ./hadal-vpn_*_amd64.deb`
 - **Fedora / RHEL:** `sudo dnf install ./hadal-vpn-*.x86_64.rpm`
-- **Any systemd distro:** `bash scripts/install.sh --from-release`
+
+Installs placed in `/usr/local/bin` via `install.sh` support one-click verified in-app updates via **Settings → Updates** (elevated via `pkexec` with automatic daemon/GUI restart and VPN reconnect). System package installs in `/usr/bin` still notify when new releases arrive and link directly to GitHub Releases.
 
 Then add your user to the `network` group (re-login once) and enable the tray service:
 
@@ -92,7 +97,11 @@ For local development against a running `hadald`:
 
 Launch **Hadal VPN** from your app launcher or click the system tray icon (`Esc` or `-` minimizes back to the tray).
 
-Choose a skin from **Settings → Appearance → Skin**. **Slipstream** is the default for fresh installs, while existing settings keep **Material Expressive**. Dux Matugen follows your desktop colors in both skins and controls Material’s Dark mode. Turn sync off to switch Material between light and dark manually. **Slipstream** always uses its dark palette, with blue and yellow as its defaults when sync is off.
+Choose a skin from **Settings → Appearance → Skin**. **Slipstream** is the default skin and always uses a dark palette (blue and yellow when sync is off). When `~/.cache/dms/dms-colors.json` is present, **Dux Matugen** follows your desktop colors live in both skins and controls Material Expressive's light/dark mode.
+
+In **Gaming Boost**, press **Scan** or **Scan & Connect** while in a match to watch live detection and relay progress (with **Cancel Scan** available at any moment). Results compare **Direct (No VPN)** as a neutral baseline against the best VPN route — highlighted in yellow/teal when VPN improves latency or pink/red when Direct is faster. When Direct beats every VPN relay, **Scan & Connect** stops without connecting and lets you disconnect (if currently on VPN) or pick any relay manually below.
+
+Check **Settings → Updates** for manual update checks and the automatic startup/daily check toggle. An indicator dot appears on Settings whenever a newer release is available on GitHub.
 
 Both skins show live ping beside the IP on Home. Hadal probes `1.1.1.1` about once a second using the active VPN interface when connected and the normal route when disconnected. The reading disappears while locked or when a probe fails.
 
@@ -117,8 +126,8 @@ hadal-cli connect --server de-fra
 hadal-cli status
 hadal-cli disconnect                  # add --keep-killswitch to stay locked
 
-# Gaming Boost: find and connect to the lowest-latency route
-hadal-cli gaming --game fortnite --region eu-de --connect
+# Gaming Boost: find and connect to the lowest-latency route (auto-selects nearest region)
+hadal-cli gaming --game fortnite --connect
 hadal-cli gaming --game fortnite --region eu-de --connect --game-only
 
 # Per-app split tunneling

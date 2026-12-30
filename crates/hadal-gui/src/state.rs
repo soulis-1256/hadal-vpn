@@ -5,10 +5,11 @@ use tokio::sync::Mutex;
 
 use hadal_core::auth::{AuthResponse, RemoteCodeResponse, UserMe};
 use hadal_core::{
-    active_slice_for_mode, default_tunnel_dns, find_game_region, infer_user_coords, AppSettings,
-    AutoConnectMode, Cluster, ConnectSpec, DaemonRequest, DaemonResponse, DaemonStatus,
-    DesktopAppEntry, GamingScanReport, SplitAppStatus, SplitMode, TunnelState, UserLocation,
-    BYPASS_SLICE, DEFAULT_USER_LOCATION_URL, DEFAULT_WG_PORT, VPN_SLICE,
+    active_slice_for_mode, default_tunnel_dns, infer_user_coords, resolve_auto_game_region,
+    AppSettings, AutoConnectMode, Cluster, ConnectSpec, DaemonRequest, DaemonResponse,
+    DaemonStatus, DesktopAppEntry, GamingScanReport, ScanControl, SplitAppStatus, SplitMode,
+    TunnelState, UserLocation, BYPASS_SLICE, DEFAULT_USER_LOCATION_URL, DEFAULT_WG_PORT,
+    VPN_SLICE,
 };
 
 use crate::backend::{
@@ -39,6 +40,7 @@ pub struct AppController {
     services: AppServices,
     clusters_cache: Mutex<Vec<Cluster>>,
     unsecured_location_cache: Mutex<Option<UserLocation>>,
+    resolved_coords_cache: Mutex<Option<(f64, f64)>>,
     notifier: Mutex<ConnectionNotifier>,
     prev_poll_key: Mutex<String>,
 }
@@ -49,6 +51,7 @@ impl AppController {
             services,
             clusters_cache: Mutex::new(Vec::new()),
             unsecured_location_cache: Mutex::new(None),
+            resolved_coords_cache: Mutex::new(None),
             notifier: Mutex::new(ConnectionNotifier::default()),
             prev_poll_key: Mutex::new(String::new()),
         }
@@ -112,9 +115,7 @@ impl AppController {
     }
 
     async fn resolve_wan_user_coords(&self, clusters: &[Cluster]) -> Option<(f64, f64)> {
-        if let Some(cached) = self.unsecured_location_cache.lock().await.clone()
-            && let Some(coords) = infer_user_coords(&cached, clusters)
-        {
+        if let Some(coords) = *self.resolved_coords_cache.lock().await {
             return Some(coords);
         }
 
@@ -125,15 +126,16 @@ impl AppController {
             .await
             .ok()
             .map(|s| s.state);
-
-        if matches!(
+        let via_control = matches!(
             daemon_state,
             Some(TunnelState::Protected | TunnelState::KillswitchLocked)
-        ) {
-            if let Ok(DaemonResponse::Http {
-                status: 200..=299,
-                body,
-            }) = self
+        );
+
+        let unsecured_loc = if let Some(cached) = self.unsecured_location_cache.lock().await.clone()
+        {
+            Some(cached)
+        } else if via_control {
+            match self
                 .services
                 .daemon
                 .send(DaemonRequest::ControlHttp {
@@ -143,17 +145,77 @@ impl AppController {
                     body: None,
                 })
                 .await
-                && let Ok(loc) = serde_json::from_slice::<UserLocation>(&body)
-                && !loc.secured
             {
-                *self.unsecured_location_cache.lock().await = Some(loc.clone());
-                return infer_user_coords(&loc, clusters);
+                Ok(DaemonResponse::Http {
+                    status: 200..=299,
+                    body,
+                }) => serde_json::from_slice::<UserLocation>(&body)
+                    .ok()
+                    .filter(|l| !l.secured)
+                    .inspect(|l| {
+                        if let Ok(mut guard) = self.unsecured_location_cache.try_lock() {
+                            *guard = Some(l.clone());
+                        }
+                    }),
+                _ => None,
             }
-            return None;
+        } else {
+            self.get_user_location().await.ok().filter(|l| !l.secured)
+        };
+
+        let loc = unsecured_loc?;
+        if let Some(coords) = infer_user_coords(&loc, clusters) {
+            *self.resolved_coords_cache.lock().await = Some(coords);
+            return Some(coords);
         }
 
-        let loc = self.get_user_location().await.ok()?;
-        infer_user_coords(&loc, clusters)
+        // Large-country suburb fallback (e.g. US/Canada/Australia cities that don't match an exact
+        // Surfshark PoP city name): resolve real lat/lon via `ipwho.is` once per session.
+        let ip = loc.ip.trim();
+        if ip.is_empty() {
+            return None;
+        }
+        let coords = self.lookup_ip_coords(ip, via_control).await?;
+        *self.resolved_coords_cache.lock().await = Some(coords);
+        Some(coords)
+    }
+
+    async fn lookup_ip_coords(&self, ip: &str, via_control: bool) -> Option<(f64, f64)> {
+        let url = format!("https://ipwho.is/{ip}");
+        let body = if via_control {
+            match self
+                .services
+                .daemon
+                .send(DaemonRequest::ControlHttp {
+                    method: "GET".into(),
+                    url,
+                    headers: Vec::new(),
+                    body: None,
+                })
+                .await
+            {
+                Ok(DaemonResponse::Http {
+                    status: 200..=299,
+                    body,
+                }) => body,
+                _ => return None,
+            }
+        } else {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(2500))
+                .build()
+                .ok()?;
+            let resp = client.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.bytes().await.ok()?.to_vec()
+        };
+        let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        if v.get("success").and_then(|s| s.as_bool()) == Some(false) {
+            return None;
+        }
+        Some((v.get("latitude")?.as_f64()?, v.get("longitude")?.as_f64()?))
     }
 
     pub async fn fetch_envelope(&self) -> DaemonEnvelope {
@@ -445,11 +507,35 @@ impl AppController {
         Ok(settings)
     }
 
+    pub async fn cancel_gaming_scan(&self) {
+        let _ = self
+            .services
+            .daemon
+            .send(DaemonRequest::CancelGamingScan)
+            .await;
+    }
+
     pub async fn run_gaming_scan(
         &self,
         game_id: &str,
         region_id: &str,
         custom_host: Option<&str>,
+    ) -> Result<(Vec<Cluster>, GamingScanReport), String> {
+        self.run_gaming_scan_with_control(
+            game_id,
+            region_id,
+            custom_host,
+            ScanControl::default(),
+        )
+        .await
+    }
+
+    pub async fn run_gaming_scan_with_control(
+        &self,
+        game_id: &str,
+        region_id: &str,
+        custom_host: Option<&str>,
+        control: ScanControl,
     ) -> Result<(Vec<Cluster>, GamingScanReport), String> {
         let clusters = self.resolve_clusters(false).await?;
         let user_coords = self.resolve_wan_user_coords(&clusters).await;
@@ -457,7 +543,14 @@ impl AppController {
         let report = self
             .services
             .daemon
-            .scan_gaming(&clusters, game_id, region_id, host_opt, user_coords)
+            .scan_gaming_with_control(
+                &clusters,
+                game_id,
+                region_id,
+                host_opt,
+                user_coords,
+                control,
+            )
             .await?;
         Ok((clusters, report))
     }
@@ -469,16 +562,28 @@ impl AppController {
         game_id: &str,
         manual_host: Option<&str>,
     ) -> Result<(Vec<Cluster>, GamingScanReport), String> {
+        self.run_gaming_auto_scan_with_control(game_id, manual_host, ScanControl::default())
+            .await
+    }
+
+    pub async fn run_gaming_auto_scan_with_control(
+        &self,
+        game_id: &str,
+        manual_host: Option<&str>,
+        control: ScanControl,
+    ) -> Result<(Vec<Cluster>, GamingScanReport), String> {
         let host_opt = manual_host.map(str::trim).filter(|s| !s.is_empty());
         if let Some(host) = host_opt {
-            return self.run_gaming_scan(game_id, "custom", Some(host)).await;
+            return self
+                .run_gaming_scan_with_control(game_id, "custom", Some(host), control)
+                .await;
         }
         let clusters = self.resolve_clusters(false).await?;
         let user_coords = self.resolve_wan_user_coords(&clusters).await;
         let report = self
             .services
             .daemon
-            .detect_and_scan_gaming(&clusters, game_id, user_coords)
+            .detect_and_scan_gaming_with_control(&clusters, game_id, user_coords, control)
             .await?;
         Ok((clusters, report))
     }
@@ -504,6 +609,18 @@ impl AppController {
         Ok(report)
     }
 
+    pub async fn scan_gaming_auto_with_control(
+        &self,
+        game_id: &str,
+        manual_host: Option<&str>,
+        control: ScanControl,
+    ) -> Result<GamingScanReport, String> {
+        let (_, report) = self
+            .run_gaming_auto_scan_with_control(game_id, manual_host, control)
+            .await?;
+        Ok(report)
+    }
+
     pub async fn connect_gaming_best(
         &self,
         game_id: &str,
@@ -514,6 +631,9 @@ impl AppController {
         let (clusters, report) = self
             .run_gaming_scan(game_id, region_id, custom_host)
             .await?;
+        if report.direct_beats_best_vpn() {
+            return Ok(report);
+        }
         self.connect_best_from_report(clusters, report, game_only)
             .await
     }
@@ -524,9 +644,39 @@ impl AppController {
         manual_host: Option<&str>,
         game_only: bool,
     ) -> Result<GamingScanReport, String> {
-        let (clusters, report) = self.run_gaming_auto_scan(game_id, manual_host).await?;
-        self.connect_best_from_report(clusters, report, game_only)
-            .await
+        let (report, _) = self
+            .connect_gaming_best_auto_with_control(
+                game_id,
+                manual_host,
+                game_only,
+                ScanControl::default(),
+            )
+            .await?;
+        Ok(report)
+    }
+
+    /// Runs a live auto-detect scan and connects only when not cancelled AND the best VPN route
+    /// is at least as fast as Direct (otherwise returns `(report, false)` without connecting).
+    pub async fn connect_gaming_best_auto_with_control(
+        &self,
+        game_id: &str,
+        manual_host: Option<&str>,
+        game_only: bool,
+        control: ScanControl,
+    ) -> Result<(GamingScanReport, bool), String> {
+        let (clusters, report) = self
+            .run_gaming_auto_scan_with_control(game_id, manual_host, control.clone())
+            .await?;
+        if control.is_cancelled() {
+            return Err("Gaming scan canceled".to_string());
+        }
+        if report.direct_beats_best_vpn() {
+            return Ok((report, false));
+        }
+        let report = self
+            .connect_best_from_report(clusters, report, game_only)
+            .await?;
+        Ok((report, true))
     }
 
     async fn connect_best_from_report(
@@ -559,34 +709,61 @@ impl AppController {
     pub async fn gaming_quick_connect(&self) -> Result<GamingScanReport, String> {
         let settings = self.services.settings_split.load_settings();
         // Prefer live auto-detection when the configured game is currently in an active match;
-        // fall back cleanly to the saved favorite region (e.g., for login startup auto-connect).
+        // fall back cleanly to the nearest geographic region (never hardcoded to Europe).
         if let Ok(report) = self
             .connect_gaming_best_auto(&settings.favorite_game, None, settings.game_only_routing)
             .await
         {
             return Ok(report);
         }
-        if find_game_region(&settings.favorite_game, &settings.favorite_game_region).is_none() {
-            return Err("Configured favorite game/region is unknown".into());
-        }
-        self.connect_gaming_best(
+        let clusters = self.resolve_clusters(false).await?;
+        let user_coords = self.resolve_wan_user_coords(&clusters).await;
+        let region = resolve_auto_game_region(
             &settings.favorite_game,
             &settings.favorite_game_region,
+            user_coords,
+        )
+        .ok_or_else(|| "Configured favorite game/region is unknown".to_string())?;
+        self.connect_gaming_best(
+            &settings.favorite_game,
+            &region.id,
             None,
             settings.game_only_routing,
         )
         .await
     }
 
-    /// Execute startup auto-connect according to `AppSettings::auto_connect`.
-    ///
-    /// Returns `Ok(true)` if a connection was established, `Ok(false)` if auto-connect was skipped
-    /// (disabled, logged out, tunnel already active, or manually killswitch-locked), and `Err` for
-    /// transient startup failures (daemon not ready yet or network still coming online) so callers
-    /// can retry. When `hadald` booted directly into `KillswitchLocked` (`boot_locked == true`),
-    /// startup auto-connect proceeds so boot-time killswitch protection connects seamlessly once
-    /// network comes online.
+    /// Execute startup auto-connect according to `AppSettings::auto_connect` (or restore a
+    /// pre-update VPN session recorded right before a `pkexec` self-update restart).
     pub async fn run_startup_auto_connect(&self) -> Result<bool, String> {
+        if let Some(pending) = crate::update::take_pending_reconnect()
+            && self.is_logged_in().await
+        {
+            let env = self.fetch_envelope().await;
+            if !env.reachable {
+                // Put back so the retry loop picks it up once `hadald` finishes starting.
+                crate::update::save_pending_reconnect(
+                    pending.cluster_id,
+                    pending.endpoint,
+                    pending.mtu,
+                    pending.game_only_cidrs,
+                );
+                return Err(env
+                    .error
+                    .unwrap_or_else(|| "hadald daemon unreachable".to_string()));
+            }
+            if env.status.state != TunnelState::Protected {
+                self.connect_cluster(
+                    &pending.cluster_id,
+                    pending.endpoint.as_deref(),
+                    pending.mtu,
+                    pending.game_only_cidrs,
+                )
+                .await?;
+                return Ok(true);
+            }
+        }
+
         let settings = self.services.settings_split.load_settings();
         if settings.auto_connect == AutoConnectMode::Off {
             return Ok(false);

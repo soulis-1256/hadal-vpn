@@ -18,7 +18,7 @@ pub use probe::{
     measure_icmp_stats_with_mark, parse_ping_output, pick_fastest_ipv4_with_mark,
     pick_fastest_ipv4_with_prober, probe_gaming_candidates, probe_gaming_candidates_with,
     probe_gaming_candidates_with_coords, resolve_game_cidrs, resolve_game_cidrs_with_prober,
-    SystemNetworkProber,
+    SystemNetworkProber, CANDIDATE_CLUSTER_LIMIT,
 };
 pub use selection::{
     finalize_gaming_candidates, infer_user_coords, pick_diverse_verify_targets,
@@ -26,17 +26,20 @@ pub use selection::{
 };
 pub use tournament::{
     apply_verified_results, build_verify_targets, detect_and_scan_gaming_with_daemon,
-    detect_and_scan_gaming_with_deps, prepare_connect_target, prepare_connect_target_with,
-    scan_gaming_with_daemon, scan_gaming_with_deps, scan_gaming_with_deps_and_coords,
-    verify_top_candidates_with,
+    detect_and_scan_gaming_with_daemon_control, detect_and_scan_gaming_with_deps,
+    detect_and_scan_gaming_with_deps_control, lookup_ip_geo_coords, prepare_connect_target,
+    prepare_connect_target_with, scan_gaming_with_daemon, scan_gaming_with_daemon_control,
+    scan_gaming_with_deps, scan_gaming_with_deps_and_coords, scan_gaming_with_deps_control,
+    verify_top_candidates_with, verify_top_candidates_with_control, ScanControl,
+    ScanProgressCallback,
 };
 pub use traits::{DohTransport, NetworkProber};
 pub use types::{
     build_endpoint_candidate, builtin_games, cidrs_from_ipv4s, estimate_fiber_rtt_ms,
     find_game_profile, find_game_region, find_nearest_game_region, haversine_km,
-    is_special_cluster, is_virtual_cluster, recommended_wg_mtu, resolve_gaming_target,
-    strip_host_port, DetectedGameServer, EndpointCandidate, GameProfile, GameRegion,
-    GamingScanReport, PingStats,
+    is_special_cluster, is_virtual_cluster, recommended_wg_mtu, resolve_auto_game_region,
+    resolve_gaming_target, strip_host_port, DetectedGameServer, EndpointCandidate, GameProfile,
+    GameRegion, GamingScanProgress, GamingScanReport, PingStats,
 };
 
 #[cfg(test)]
@@ -476,5 +479,69 @@ rtt min/avg/max/mdev = 38.895/39.552/40.119/0.400 ms
 
         let fra_aws = find_nearest_game_region("fortnite", 50.11, 8.68, Some("Amazon.com, Inc.")).unwrap();
         assert_eq!(fra_aws.id, "eu-de");
+    }
+
+    #[test]
+    fn resolve_auto_game_region_adapts_globally_and_direct_beats_vpn_is_accurate() {
+        // Explicit region IDs still resolve directly
+        assert_eq!(
+            resolve_auto_game_region("fortnite", "na-va", None)
+                .unwrap()
+                .id,
+            "na-va"
+        );
+        // "auto" picks geographically nearest region anywhere in the world
+        let tokyo = resolve_auto_game_region("fortnite", "auto", Some((35.68, 139.76))).unwrap();
+        assert!(tokyo.id.starts_with("ap-tok"), "got {}", tokyo.id);
+        let sydney =
+            resolve_auto_game_region("fortnite", "auto", Some((-33.87, 151.21))).unwrap();
+        assert!(sydney.id.starts_with("oce-syd"), "got {}", sydney.id);
+        let us_west =
+            resolve_auto_game_region("fortnite", "auto", Some((37.77, -122.42))).unwrap();
+        assert!(us_west.id.starts_with("na-ncal"), "got {}", us_west.id);
+
+        // Non-EU Fortnite GCP fallbacks & global AWS regions exist
+        assert!(find_game_region("fortnite", "na-va-gcp").is_some());
+        assert!(find_game_region("fortnite", "ap-tok-gcp").is_some());
+        assert!(find_game_region("cs2", "eu-west-3").is_some());
+        assert!(find_game_region("apex", "me-south-1").is_some());
+        assert!(find_game_region("pubg", "af-south-1").is_some());
+
+        // direct_beats_best_vpn returns true only when direct < best VPN
+        let mut report = GamingScanReport {
+            game_id: "fortnite".into(),
+            region_id: "detected".into(),
+            target_host: "198.51.100.1".into(),
+            resolved_target_ip: Some("198.51.100.1".into()),
+            baseline_direct: Some(PingStats {
+                target: "198.51.100.1".into(),
+                min_ms: 40.0,
+                avg_ms: 41.2,
+                max_ms: 42.0,
+                mdev_ms: 0.4,
+                loss_pct: 0.0,
+            }),
+            active_tunnel_ping: None,
+            active_tunnel_label: None,
+            wan_pmtu: 1500,
+            recommended_mtu: 1420,
+            candidates: vec![make_cand(
+                "de-fra",
+                "45.150.174.96",
+                45.0,
+                Some(46.8),
+                Some(0.3),
+                Some(0.0),
+            )],
+            game_cidrs: Vec::new(),
+            detected_server: None,
+            resolved_region_label: None,
+        };
+        assert!(report.direct_beats_best_vpn());
+        assert_eq!(report.best_candidate_rtt_ms(), Some(46.8));
+
+        report.candidates[0].verified_tunnel_ms = Some(39.8);
+        assert!(!report.direct_beats_best_vpn());
+        assert_eq!(report.best_candidate_rtt_ms(), Some(39.8));
     }
 }

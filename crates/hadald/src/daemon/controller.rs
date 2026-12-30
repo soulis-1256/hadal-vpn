@@ -999,6 +999,10 @@ impl DaemonController {
                 .flatten();
                 DaemonResponse::GameServerDetected(found)
             }
+            DaemonRequest::CancelGamingScan => {
+                self.probe_cancelled.store(true, Ordering::SeqCst);
+                DaemonResponse::Ok
+            }
             DaemonRequest::Shutdown => {
                 if let Some(tx) = shutdown_tx {
                     let _ = tx.send(true);

@@ -1,14 +1,16 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{App, ClipboardItem, Context, Entity, ScrollHandle};
 use hadal_core::auth::{AuthResponse, RemoteCodeResponse, UserMe};
 use hadal_core::{
     AppSettings, AutoConnectMode, Cluster, DaemonStatus, DesktopAppEntry, EndpointCandidate,
-    GameProfile, GamingScanReport, Skin, SplitAppStatus, SplitMode, SplitTunnelConfig, TunnelState,
-    UserLocation, builtin_games,
+    GameProfile, GamingScanProgress, GamingScanReport, ScanControl, Skin, SplitAppStatus,
+    SplitMode, SplitTunnelConfig, TunnelState, UserLocation, builtin_games,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -16,6 +18,7 @@ use crate::backend::StatusEmitter;
 use crate::state::{AppController, DaemonEnvelope};
 use crate::theme::{HadalTheme, apply_palette, dux_palette};
 use crate::tray::{sync_tray_status, sync_tray_theme};
+use crate::update::{self, InstallError, Update, UpdateStatus};
 
 /// Retained scroll handle plus reset generation so forward navigation (`open_route`)
 /// starts at the top while back navigation (`pop_route`) restores the parent's scroll.
@@ -82,6 +85,7 @@ pub enum Route {
 pub(crate) enum Confirmation {
     Split(SplitMode),
     Killswitch { enable: bool, tunnel: TunnelState },
+    DisconnectForDirect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,10 +164,27 @@ pub enum AsyncUiEvent {
         res: Result<DaemonStatus, String>,
     },
     SettingsSaved(Result<AppSettings, String>),
+    GamingScanProgress {
+        seq: u64,
+        progress: GamingScanProgress,
+    },
     GamingScanDone {
+        seq: u64,
         connect_best: bool,
         scan_key: (String, Option<String>),
-        res: Result<GamingScanReport, String>,
+        res: Result<(GamingScanReport, bool), String>,
+    },
+    UpdateCheckDone {
+        seq: u64,
+        status: UpdateStatus,
+    },
+    UpdateAuthorizing {
+        seq: u64,
+    },
+    UpdateInstallDone {
+        seq: u64,
+        update: Update,
+        res: Result<PathBuf, InstallError>,
     },
     SplitStatusesLoaded {
         mode: SplitMode,
@@ -294,11 +315,20 @@ pub struct HadalStore {
 
     // Gaming Boost (auto-detect live server on Scan)
     pub gaming_run_mode: GamingRunMode,
+    pub gaming_scan_seq: u64,
+    gaming_cancel: Option<Arc<AtomicBool>>,
+    pub gaming_progress: Option<GamingScanProgress>,
+    pub gaming_detected_preview: Option<(String, String, u16, String)>,
     pub gaming_report: Option<GamingScanReport>,
     pub gaming_report_key: Option<(String, Option<String>)>,
     pub gaming_error: Option<String>,
     pub gaming_manual_open: bool,
     pub gaming_manual_host: String,
+
+    // Updates
+    pub update_status: UpdateStatus,
+    pub last_update_check: Option<Instant>,
+    update_req_seq: u64,
 
     // Split tunneling
     pub split_statuses_bypass: Vec<SplitAppStatus>,
@@ -306,6 +336,10 @@ pub struct HadalStore {
     pub discovered_apps: Vec<DesktopAppEntry>,
     pub discovering_apps: bool,
     pub add_app_query: String,
+
+    // Deterministic screenshot/demo hooks
+    pub demo_mode: bool,
+    pub demo_live_ping_ms: Option<f32>,
 
     // Feedback toast
     pub toast: Option<ToastNotice>,
@@ -359,16 +393,25 @@ impl HadalStore {
             killswitch_pending: None,
             killswitch_req_seq: 0,
             gaming_run_mode: GamingRunMode::Idle,
+            gaming_scan_seq: 0,
+            gaming_cancel: None,
+            gaming_progress: None,
+            gaming_detected_preview: None,
             gaming_report: None,
             gaming_report_key: None,
             gaming_error: None,
             gaming_manual_open: false,
             gaming_manual_host: String::new(),
+            update_status: UpdateStatus::Idle,
+            last_update_check: None,
+            update_req_seq: 0,
             split_statuses_bypass: Vec::new(),
             split_statuses_only_vpn: Vec::new(),
             discovered_apps: Vec::new(),
             discovering_apps: false,
             add_app_query: String::new(),
+            demo_mode: false,
+            demo_live_ping_ms: None,
             toast: None,
         }
     }
@@ -586,8 +629,11 @@ impl HadalStore {
         cx.notify();
     }
 
-    /// Periodic 1s UI ticker handling live Dux Matugen reloads, toast expiry, and copy feedback.
+    /// Periodic 1s UI ticker handling live Dux Matugen reloads, daily update checks, toast expiry, and copy feedback.
     pub fn tick_1s(&mut self, cx: &mut Context<Self>) {
+        if self.demo_mode {
+            return;
+        }
         let mut changed = false;
 
         if self.settings.matugen
@@ -614,9 +660,98 @@ impl HadalStore {
             changed = true;
         }
 
+        if self.settings.check_for_updates
+            && !self.update_status.is_busy()
+            && self
+                .last_update_check
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(24 * 60 * 60))
+        {
+            self.check_for_updates(cx);
+            changed = true;
+        }
+
         if changed {
             cx.notify();
         }
+    }
+
+    // ── Self-Updater ────────────────────────────────────────────────────────────────────────
+
+    #[must_use]
+    pub fn update_available(&self) -> bool {
+        self.update_status.is_available()
+    }
+
+    pub fn toggle_check_for_updates(&mut self, cx: &mut Context<Self>) {
+        self.settings.check_for_updates = !self.settings.check_for_updates;
+        let _ = self.controller.save_local_settings(&self.settings);
+        if self.settings.check_for_updates && self.last_update_check.is_none() {
+            self.check_for_updates(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.demo_mode || self.update_status.is_busy() {
+            return;
+        }
+        self.update_req_seq = self.update_req_seq.wrapping_add(1);
+        let seq = self.update_req_seq;
+        self.update_status = UpdateStatus::Checking;
+        self.last_update_check = Some(Instant::now());
+        cx.notify();
+
+        let tx = self.tx.clone();
+        self.tokio.spawn_blocking(move || {
+            let status = UpdateStatus::check();
+            let _ = tx.send(AsyncUiEvent::UpdateCheckDone { seq, status });
+        });
+    }
+
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        if self.demo_mode {
+            return;
+        }
+        let upd = match &self.update_status {
+            UpdateStatus::Managed(_) => {
+                self.open_external(update::RELEASES_URL);
+                return;
+            }
+            UpdateStatus::Available(u) => u.clone(),
+            _ => return,
+        };
+
+        // Preserve any active VPN connection so the restarted `hadal-gui` reconnects seamlessly.
+        if self.daemon.status.state == TunnelState::Protected
+            && let Some(cid) = self.daemon.status.cluster_id.clone()
+        {
+            update::save_pending_reconnect(
+                cid,
+                self.daemon.status.endpoint.clone(),
+                self.daemon.status.mtu,
+                self.daemon.status.game_only_cidrs.clone(),
+            );
+        } else {
+            update::clear_pending_reconnect();
+        }
+
+        self.update_req_seq = self.update_req_seq.wrapping_add(1);
+        let seq = self.update_req_seq;
+        self.update_status = UpdateStatus::Downloading;
+        cx.notify();
+
+        let tx = self.tx.clone();
+        self.tokio.spawn_blocking(move || {
+            let tx_auth = tx.clone();
+            let res = update::install_via_pkexec(&upd, move || {
+                let _ = tx_auth.send(AsyncUiEvent::UpdateAuthorizing { seq });
+            });
+            let _ = tx.send(AsyncUiEvent::UpdateInstallDone {
+                seq,
+                update: upd,
+                res,
+            });
+        });
     }
 
     // ── Auth Quick Pair Flow ────────────────────────────────────────────────────────────────
@@ -925,6 +1060,19 @@ impl HadalStore {
         }
     }
 
+    pub fn request_disconnect_for_direct(&mut self, cx: &mut Context<Self>) {
+        if self.home_actions_disabled() {
+            return;
+        }
+        if self.effective_killswitch_checked() {
+            self.game_picker_open = false;
+            self.confirmation = Some(Confirmation::DisconnectForDirect);
+            cx.notify();
+        } else {
+            self.disconnect(false, cx);
+        }
+    }
+
     pub(crate) fn confirm(&mut self, change: Confirmation, cx: &mut Context<Self>) {
         if self.confirmation != Some(change) {
             return;
@@ -936,6 +1084,7 @@ impl HadalStore {
                 self.toggle_killswitch(enable, cx);
             }
             Confirmation::Killswitch { .. } => {}
+            Confirmation::DisconnectForDirect => self.disconnect(false, cx),
         }
     }
 
@@ -957,11 +1106,12 @@ impl HadalStore {
         });
     }
 
-    // A daemon reply can arrive after the user has changed appearance locally.
+    // A daemon reply can arrive after the user has changed local preferences.
     fn restore_network_settings(&mut self, mut settings: AppSettings) {
         settings.skin = self.settings.skin;
         settings.dark_mode = self.settings.dark_mode;
         settings.matugen = self.settings.matugen;
+        settings.check_for_updates = self.settings.check_for_updates;
         self.settings = settings;
     }
 
@@ -991,18 +1141,10 @@ impl HadalStore {
     pub fn select_game(&mut self, game_id: String, cx: &mut Context<Self>) {
         self.game_picker_open = false;
         self.gaming_error = None;
-        let default_region = self
-            .games
-            .iter()
-            .find(|g| g.id == game_id)
-            .and_then(|g| g.regions.first())
-            .map(|r| r.id.clone());
         self.update_settings(
             |s| {
                 s.favorite_game = game_id;
-                if let Some(reg) = default_region {
-                    s.favorite_game_region = reg;
-                }
+                s.favorite_game_region = "auto".to_string();
             },
             cx,
         );
@@ -1053,37 +1195,88 @@ impl HadalStore {
         }
     }
 
+    pub fn cancel_gaming_scan(&mut self, cx: &mut Context<Self>) {
+        if self.gaming_run_mode == GamingRunMode::Idle {
+            return;
+        }
+        if let Some(flag) = self.gaming_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.gaming_scan_seq = self.gaming_scan_seq.wrapping_add(1);
+        self.gaming_run_mode = GamingRunMode::Idle;
+        self.gaming_progress = None;
+        self.gaming_detected_preview = None;
+        self.gaming_error = None;
+
+        let ctrl = self.controller.clone();
+        self.tokio.spawn(async move {
+            ctrl.cancel_gaming_scan().await;
+        });
+
+        self.show_toast("Scan canceled", false, cx);
+    }
+
     pub fn run_gaming_scan(&mut self, connect_best: bool, cx: &mut Context<Self>) {
         if self.gaming_run_mode != GamingRunMode::Idle {
             return;
         }
         self.game_picker_open = false;
         self.gaming_error = None;
+        self.gaming_detected_preview = None;
+        self.gaming_scan_seq = self.gaming_scan_seq.wrapping_add(1);
+        let seq = self.gaming_scan_seq;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.gaming_cancel = Some(cancel.clone());
         self.gaming_run_mode = if connect_best {
             GamingRunMode::ConnectingBest
         } else {
             GamingRunMode::Scanning
         };
-        cx.notify();
 
+        let game_name = self
+            .active_game()
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| self.settings.favorite_game.clone());
         let game_id = self
             .active_game()
             .map(|g| g.id.clone())
             .unwrap_or_else(|| self.settings.favorite_game.clone());
         let scan_key = self.current_gaming_scan_key();
         let manual = scan_key.1.clone();
+        self.gaming_progress = Some(if manual.is_some() {
+            GamingScanProgress::ProbingRelays { cluster_count: 0 }
+        } else {
+            GamingScanProgress::DetectingServer { game_name }
+        });
+        cx.notify();
+
         let game_only = self.settings.game_only_routing;
         let ctrl = self.controller.clone();
         let tx = self.tx.clone();
+        let tx_prog = tx.clone();
+        let control = ScanControl::new(
+            cancel,
+            Some(Arc::new(move |progress| {
+                let _ = tx_prog.send(AsyncUiEvent::GamingScanProgress { seq, progress });
+            })),
+        );
 
         self.tokio.spawn(async move {
             let res = if connect_best {
-                ctrl.connect_gaming_best_auto(&game_id, manual.as_deref(), game_only)
-                    .await
+                ctrl.connect_gaming_best_auto_with_control(
+                    &game_id,
+                    manual.as_deref(),
+                    game_only,
+                    control,
+                )
+                .await
             } else {
-                ctrl.scan_gaming_auto(&game_id, manual.as_deref()).await
+                ctrl.scan_gaming_auto_with_control(&game_id, manual.as_deref(), control)
+                    .await
+                    .map(|report| (report, false))
             };
             let _ = tx.send(AsyncUiEvent::GamingScanDone {
+                seq,
                 connect_best,
                 scan_key,
                 res,
@@ -1268,6 +1461,12 @@ impl HadalStore {
                 } else {
                     self.start_pair_flow(cx);
                 }
+                if !self.demo_mode
+                    && self.settings.check_for_updates
+                    && self.last_update_check.is_none()
+                {
+                    self.check_for_updates(cx);
+                }
             }
             AsyncUiEvent::Bootstrapped {
                 clusters,
@@ -1423,26 +1622,93 @@ impl HadalStore {
                 }
                 Err(err) => self.show_toast(err, true, cx),
             },
+            AsyncUiEvent::GamingScanProgress { seq, progress } => {
+                if seq != self.gaming_scan_seq || self.gaming_run_mode == GamingRunMode::Idle {
+                    return;
+                }
+                if let GamingScanProgress::DetectedServer {
+                    ref label,
+                    ref remote_ip,
+                    remote_port,
+                    ref protocol,
+                } = progress
+                {
+                    self.gaming_detected_preview = Some((
+                        label.clone(),
+                        remote_ip.clone(),
+                        remote_port,
+                        protocol.clone(),
+                    ));
+                }
+                self.gaming_progress = Some(progress);
+            }
             AsyncUiEvent::GamingScanDone {
+                seq,
                 connect_best,
                 scan_key,
                 res,
             } => {
+                if seq != self.gaming_scan_seq {
+                    return;
+                }
                 self.gaming_run_mode = GamingRunMode::Idle;
+                self.gaming_cancel = None;
+                self.gaming_progress = None;
+                self.gaming_detected_preview = None;
                 match res {
-                    Ok(report) => {
+                    Ok((report, connected)) => {
                         self.gaming_error = None;
                         self.gaming_report = Some(report);
                         self.gaming_report_key = Some(scan_key);
-                        if connect_best {
+                        if connected {
                             self.user_location = None;
                             self.refresh_daemon();
                             self.refresh_location();
                             self.show_toast("Connected to fastest gaming route", false, cx);
+                        } else if connect_best {
+                            self.show_toast(
+                                "Direct connection is faster — not connecting",
+                                false,
+                                cx,
+                            );
                         }
                     }
                     Err(err) => {
                         self.gaming_error = Some(err);
+                    }
+                }
+            }
+            AsyncUiEvent::UpdateCheckDone { seq, status } => {
+                if seq != self.update_req_seq {
+                    return;
+                }
+                self.update_status = status;
+            }
+            AsyncUiEvent::UpdateAuthorizing { seq } => {
+                if seq != self.update_req_seq {
+                    return;
+                }
+                self.update_status = UpdateStatus::Authorizing;
+            }
+            AsyncUiEvent::UpdateInstallDone { seq, update, res } => {
+                if seq != self.update_req_seq {
+                    return;
+                }
+                match res {
+                    Ok(bin_dir) => {
+                        self.update_status = UpdateStatus::Installed(update.tag().to_string());
+                        update::restart_gui_into(&bin_dir);
+                        cx.defer(|cx| cx.quit());
+                    }
+                    Err(InstallError::Canceled) => {
+                        update::clear_pending_reconnect();
+                        self.update_status = UpdateStatus::Available(update);
+                        self.show_toast("Update canceled", false, cx);
+                    }
+                    Err(err) => {
+                        update::clear_pending_reconnect();
+                        self.update_status = UpdateStatus::Failed(err.user_message());
+                        self.show_toast(err.user_message(), true, cx);
                     }
                 }
             }
@@ -1487,6 +1753,11 @@ impl HadalStore {
         // A tunnel transition can change the consequences of the requested action.
         if matches!(self.confirmation, Some(Confirmation::Killswitch { .. }))
             && self.confirmation != self.killswitch_change()
+        {
+            self.confirmation = None;
+        }
+        if self.confirmation == Some(Confirmation::DisconnectForDirect)
+            && self.daemon.status.state != TunnelState::Protected
         {
             self.confirmation = None;
         }

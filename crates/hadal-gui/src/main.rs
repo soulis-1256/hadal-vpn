@@ -13,6 +13,7 @@ use hadal_gui_lib::assets::{HadalAssets, register_bundled_fonts};
 use hadal_gui_lib::backend::{
     HadalAccountApi, SystemSettingsAndSplitBackend, UnixDaemonBridge,
 };
+use hadal_gui_lib::demo::{DemoPreset, build_demo_store};
 use hadal_gui_lib::hyprland;
 use hadal_gui_lib::notifications::{DbusSniWatcherChecker, FreedesktopNotifier};
 use hadal_gui_lib::state::{AppController, AppServices};
@@ -59,10 +60,44 @@ fn build_tray_menu(store: &Entity<HadalStore>, cx: &App) -> Vec<MenuItem> {
     ]
 }
 
+fn parse_screenshot_demo_arg(args: &[String]) -> Result<Option<DemoPreset>, String> {
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if let Some(val) = arg.strip_prefix("--screenshot-demo=") {
+            return DemoPreset::parse(val)
+                .map(Some)
+                .ok_or_else(|| format!("unknown --screenshot-demo preset: {val}"));
+        }
+        if arg == "--screenshot-demo" {
+            let val = iter
+                .next()
+                .ok_or_else(|| "--screenshot-demo requires a preset name".to_string())?;
+            return DemoPreset::parse(val)
+                .map(Some)
+                .ok_or_else(|| format!("unknown --screenshot-demo preset: {val}"));
+        }
+    }
+    Ok(None)
+}
+
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().skip(1).any(|a| a == "--version" || a == "-V") {
+        println!("hadal-gui {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+
     init_tracing();
 
-    let show_on_launch = std::env::args().any(|arg| arg == "--show");
+    let demo_preset = match parse_screenshot_demo_arg(&args) {
+        Ok(p) => p,
+        Err(msg) => {
+            error!("{msg} (valid presets: {})", DemoPreset::ALL_NAMES.join(", "));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let show_on_launch = args.iter().skip(1).any(|arg| arg == "--show");
 
     let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -72,6 +107,24 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let tokio_handle = runtime.handle().clone();
+
+    if let Some(preset) = demo_preset {
+        let (async_tx, _async_rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+        let app = gpui_platform::application()
+            .with_assets(HadalAssets)
+            .with_quit_mode(QuitMode::Explicit);
+        let tokio_run = tokio_handle.clone();
+        app.run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            register_bundled_fonts(cx);
+            let store = cx.new(|_| build_demo_store(preset, tokio_run.clone(), async_tx.clone()));
+            apply_palette(store.read(cx).is_dark(), &store.read(cx).theme(), cx);
+            WindowController::init(store, cx);
+            WindowController::show(false, cx);
+        });
+        runtime.shutdown_timeout(Duration::from_millis(250));
+        return ExitCode::SUCCESS;
+    }
 
     let (async_tx, async_rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
 

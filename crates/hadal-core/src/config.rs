@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::split_tunnel::{SplitMode, SplitTunnelConfig};
+use crate::split_tunnel::SplitTunnelConfig;
 
 pub const DEFAULT_SOCKET_PATH: &str = "/run/hadald/hadald.sock";
 pub const DEFAULT_WG_IFACE: &str = "hadal-wg";
@@ -56,6 +56,7 @@ pub enum Skin {
 #[serde(default)]
 pub struct AppSettings {
     pub auto_connect: AutoConnectMode,
+    pub check_for_updates: bool,
     pub killswitch: bool,
     pub ipv6_block: bool,
     pub bypass_lan: bool,
@@ -66,22 +67,16 @@ pub struct AppSettings {
     pub favorite_game_region: String,
     pub game_only_routing: bool,
     pub last_cluster_id: Option<String>,
-    #[serde(default = "legacy_skin")]
     pub skin: Skin,
     pub dark_mode: bool,
     pub matugen: bool,
-}
-
-// Existing settings from before the skin picker used Material. A missing
-// file goes through AppSettings::default instead and starts in Slipstream.
-fn legacy_skin() -> Skin {
-    Skin::MaterialExpressive
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             auto_connect: AutoConnectMode::Off,
+            check_for_updates: true,
             killswitch: true,
             ipv6_block: true,
             bypass_lan: true,
@@ -89,7 +84,7 @@ impl Default for AppSettings {
             manual_mtu: None,
             split_tunnel: SplitTunnelConfig::default(),
             favorite_game: "fortnite".to_string(),
-            favorite_game_region: "eu-de".to_string(),
+            favorite_game_region: "auto".to_string(),
             game_only_routing: false,
             last_cluster_id: None,
             skin: Skin::default(),
@@ -161,27 +156,8 @@ pub fn load_settings_from(dir: &Path) -> AppSettings {
     let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) else {
         return AppSettings::default();
     };
-    migrate_legacy_split_lists(&raw, &mut parsed.split_tunnel);
     parsed.split_tunnel.sync_active_apps();
     parsed
-}
-
-fn migrate_legacy_split_lists(raw: &str, split_tunnel: &mut SplitTunnelConfig) {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return;
-    };
-    let st_val = val.get("split_tunnel");
-    let has_split_lists = st_val.and_then(|v| v.get("bypass_apps")).is_some()
-        || st_val.and_then(|v| v.get("only_vpn_apps")).is_some();
-    if has_split_lists || split_tunnel.apps.is_empty() {
-        return;
-    }
-    if split_tunnel.mode == SplitMode::OnlyVpn {
-        split_tunnel.only_vpn_apps = split_tunnel.apps.clone();
-        split_tunnel.bypass_apps.clear();
-    } else {
-        split_tunnel.bypass_apps = split_tunnel.apps.clone();
-    }
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<()> {

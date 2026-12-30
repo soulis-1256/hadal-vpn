@@ -247,9 +247,15 @@ fn register_close_hook(window: &mut gpui::Window, cx: &App) {
     });
 }
 
+fn use_normal_window() -> bool {
+    is_hyprland()
+        || std::env::var_os("HADAL_NORMAL_WINDOW")
+            .is_some_and(|v| v == "1" || v == "true")
+}
+
 fn popover_window_options(cx: &App) -> WindowOptions {
     let _ = cx;
-    if is_hyprland() {
+    if use_normal_window() {
         return WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 Point::default(),
@@ -269,7 +275,7 @@ fn popover_window_options(cx: &App) -> WindowOptions {
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Transparent,
             app_id: Some(POPOVER_APP_ID.to_owned()),
-            // Hyprland suppresses decorations via the popover rule. Skip GPUI’s client frame.
+            // Compositor suppresses decorations via window rules. Skip GPUI’s client frame.
             window_decorations: Some(WindowDecorations::Server),
             ..WindowOptions::default()
         };

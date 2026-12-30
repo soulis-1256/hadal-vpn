@@ -19,7 +19,7 @@ impl From<CliSplitMode> for SplitMode {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "hadal-cli")]
+#[command(name = "hadal-cli", version)]
 #[command(about = "Hadal VPN — Linux Kernel WireGuard + Gaming Optimizer CLI")]
 pub struct Cli {
     #[command(subcommand)]
@@ -81,7 +81,7 @@ pub enum Commands {
     Gaming {
         #[arg(long, default_value = "fortnite")]
         game: String,
-        #[arg(long, default_value = "eu-de")]
+        #[arg(long, default_value = "auto")]
         region: String,
         #[arg(long)]
         host: Option<String>,
@@ -105,7 +105,7 @@ pub enum Commands {
     },
     /// Measure ICMP latency and optional TTL trace
     Ping {
-        #[arg(default_value = "ping-de.ds.on.epicgames.com")]
+        #[arg(default_value = "1.1.1.1")]
         target: String,
         #[arg(short, long, default_value_t = 5)]
         count: u32,

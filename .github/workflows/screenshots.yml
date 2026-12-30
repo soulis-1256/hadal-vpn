@@ -1,0 +1,135 @@
+name: Refresh README Screenshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit and push updated assets/hadal-*.png to the current branch"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  capture-screenshots:
+    name: Capture README Screenshots (Headless Wayland)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Install build & headless Wayland dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            lld \
+            pkg-config \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libudev-dev \
+            libdbus-1-dev \
+            libssl-dev \
+            sway \
+            swaybg \
+            grim \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            ffmpeg \
+            fonts-dejavu-core
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: hadal-linux
+      - name: Build hadal-gui release binary
+        run: cargo build --release --locked -p hadal-gui
+      - name: Capture refreshed screenshots headlessly
+        run: |
+          bash scripts/capture-screenshots.sh \
+            --backend headless \
+            --screenshots \
+            --bin target/release/hadal-gui \
+            --out-dir assets
+      - name: Upload screenshot artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: readme-screenshots
+          path: |
+            assets/hadal-slipstream.png
+            assets/hadal-material.png
+            assets/hadal-personalization.png
+      - name: Commit updated screenshots
+        if: ${{ inputs.commit != false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          CHANGED=()
+          for f in assets/hadal-slipstream.png assets/hadal-material.png assets/hadal-personalization.png; do
+            if ! git diff --quiet -- "$f"; then
+              CHANGED+=("$f")
+            fi
+          done
+          if [[ ${#CHANGED[@]} -eq 0 ]]; then
+            echo "All README screenshots are already up to date."
+            exit 0
+          fi
+          VERSION="$(grep -m1 '^version' crates/hadal-gui/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          MSG="chore(docs): refresh README screenshots for v${VERSION} [skip ci]"
+          HEAD_OID="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${GITHUB_REF_NAME}" --jq '.object.sha')"
+          PAYLOAD="$(mktemp)"
+          trap 'rm -f "$PAYLOAD"' EXIT
+          python3 - "$PAYLOAD" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$HEAD_OID" "$MSG" "${CHANGED[@]}" <<'PY'
+          import base64, json, pathlib, sys
+          payload_path, repo, branch, head_oid, msg = sys.argv[1:6]
+          files = sys.argv[6:]
+          query = """
+          mutation($input: CreateCommitOnBranchInput!) {
+            createCommitOnBranch(input: $input) {
+              commit { oid url }
+            }
+          }
+          """
+          body = {
+              "query": query,
+              "variables": {
+                  "input": {
+                      "branch": {
+                          "repositoryNameWithOwner": repo,
+                          "branchName": branch,
+                      },
+                      "message": {"headline": msg},
+                      "fileChanges": {
+                          "additions": [
+                              {
+                                  "path": f,
+                                  "contents": base64.b64encode(pathlib.Path(f).read_bytes()).decode("ascii"),
+                              }
+                              for f in files
+                          ]
+                      },
+                      "expectedHeadOid": head_oid,
+                  }
+              },
+          }
+          pathlib.Path(payload_path).write_text(json.dumps(body), encoding="utf-8")
+          PY
+          gh api graphql --input "$PAYLOAD" >/dev/null

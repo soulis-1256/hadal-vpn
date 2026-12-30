@@ -87,9 +87,13 @@ Exec=/opt/zen-browser-bin/zen-bin --private-window %u
     #[test]
     fn keeps_bypass_and_only_vpn_lists_independent() {
         let mut cfg = SplitTunnelConfig::default();
-        assert_eq!(cfg.apps_for_mode(SplitMode::Bypass), &["steam", "discord"]);
+        assert_eq!(cfg.mode, SplitMode::Off);
+        assert!(cfg.apps_for_mode(SplitMode::Bypass).is_empty());
         assert!(cfg.apps_for_mode(SplitMode::OnlyVpn).is_empty());
 
+        cfg.apps_for_mode_mut(SplitMode::Bypass).push("steam".into());
+        cfg.apps_for_mode_mut(SplitMode::Bypass)
+            .push("discord".into());
         cfg.apps_for_mode_mut(SplitMode::OnlyVpn)
             .push("zen-browser".into());
         cfg.mode = SplitMode::OnlyVpn;

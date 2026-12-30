@@ -583,38 +583,45 @@ async fn get_user_location_retries_with_sleeper_and_returns_error_after_three_at
 }
 
 #[test]
-fn settings_store_migrates_legacy_split_lists_and_roundtrips() {
+fn settings_store_defaults_and_roundtrips() {
     let dir = TempDir::new("settings");
     let store = FileSettingsStore::new(dir.path());
 
-    // Missing file returns secure defaults
+    // Missing file returns clean-slate v0.6.0 secure defaults
     let def = store.load();
     assert!(def.killswitch && def.ipv6_block && def.bypass_lan && def.auto_mtu);
+    assert!(def.check_for_updates);
     assert_eq!(def.skin, hadal_core::Skin::Slipstream);
+    assert_eq!(def.favorite_game_region, "auto");
+    assert_eq!(def.split_tunnel.mode, SplitMode::Off);
+    assert!(def.split_tunnel.apps.is_empty());
+    assert!(def.split_tunnel.bypass_apps.is_empty());
+    assert!(def.split_tunnel.only_vpn_apps.is_empty());
 
-    // Legacy settings.json without bypass_apps/only_vpn_apps migrates `apps`
-    let legacy_only_vpn = r#"{
+    // Partial settings.json inherits clean defaults without legacy shims
+    let partial = r#"{
         "killswitch": false,
         "split_tunnel": {
             "mode": "only_vpn",
-            "apps": ["firefox", "obs"]
+            "only_vpn_apps": ["firefox", "obs"]
         }
     }"#;
-    std::fs::write(store.path(), legacy_only_vpn).unwrap();
-    let migrated = load_settings_from(dir.path());
-    assert!(!migrated.killswitch);
-    assert_eq!(migrated.auto_connect, AutoConnectMode::Off);
-    assert_eq!(migrated.skin, hadal_core::Skin::MaterialExpressive);
-    assert_eq!(migrated.split_tunnel.mode, SplitMode::OnlyVpn);
-    assert_eq!(migrated.split_tunnel.only_vpn_apps, vec!["firefox", "obs"]);
-    assert!(migrated.split_tunnel.bypass_apps.is_empty());
-    assert_eq!(migrated.split_tunnel.apps, vec!["firefox", "obs"]);
+    std::fs::write(store.path(), partial).unwrap();
+    let loaded = load_settings_from(dir.path());
+    assert!(!loaded.killswitch);
+    assert_eq!(loaded.auto_connect, AutoConnectMode::Off);
+    assert_eq!(loaded.skin, hadal_core::Skin::Slipstream);
+    assert_eq!(loaded.split_tunnel.mode, SplitMode::OnlyVpn);
+    assert_eq!(loaded.split_tunnel.only_vpn_apps, vec!["firefox", "obs"]);
+    assert!(loaded.split_tunnel.bypass_apps.is_empty());
+    assert_eq!(loaded.split_tunnel.apps, vec!["firefox", "obs"]);
 
     let material = AppSettings {
         skin: hadal_core::Skin::MaterialExpressive,
         dark_mode: false,
         matugen: true,
-        ..migrated
+        check_for_updates: false,
+        ..loaded
     };
     store.save(&material).unwrap();
     assert_eq!(store.load(), material);

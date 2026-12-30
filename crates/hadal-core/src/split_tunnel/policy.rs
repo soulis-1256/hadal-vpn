@@ -12,9 +12,9 @@ pub const DEFAULT_SLICE: &str = "app-hadal_default.slice";
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitMode {
-    #[default]
     Bypass,
     OnlyVpn,
+    #[default]
     Off,
 }
 
@@ -40,11 +40,10 @@ pub struct SplitTunnelConfig {
 
 impl Default for SplitTunnelConfig {
     fn default() -> Self {
-        let initial_bypass = vec!["steam".to_string(), "discord".to_string()];
         Self {
-            mode: SplitMode::Bypass,
-            apps: initial_bypass.clone(),
-            bypass_apps: initial_bypass,
+            mode: SplitMode::Off,
+            apps: Vec::new(),
+            bypass_apps: Vec::new(),
             only_vpn_apps: Vec::new(),
             cgroup_paths: Vec::new(),
             app_aliases: Vec::new(),

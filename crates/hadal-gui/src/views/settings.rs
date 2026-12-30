@@ -6,7 +6,8 @@ use gpui::{
 use hadal_core::{AutoConnectMode, Skin, SplitMode};
 
 use crate::store::{HadalStore, Route, set_auto_connect_enabled};
-use crate::theme::{FONT_MONO, HadalTheme};
+use crate::theme::{FONT_MONO, HadalTheme, dux_palette_available};
+use crate::update::UpdateStatus;
 use crate::views::motion::{ExpressiveCard, SmoothScroll};
 use crate::views::{
     PopoverInputs, hadal_icon, m3_switch, m3_text_field, pill_btn, setting_row, settings_section,
@@ -98,6 +99,9 @@ pub fn render_settings_view(
     let state = store.read(cx);
     let is_dark = state.is_dark();
     let matugen = state.settings.matugen;
+    let show_matugen = matugen || dux_palette_available();
+    let check_for_updates = state.settings.check_for_updates;
+    let update_status = state.update_status.clone();
     let ks_checked = state.effective_killswitch_checked();
     let ipv6_block = state.settings.ipv6_block;
     let bypass_lan = state.settings.bypass_lan;
@@ -139,7 +143,7 @@ pub fn render_settings_view(
     } else {
         matugen.then_some("Managed by Dux Matugen — turn it off to switch manually")
     };
-    let appearance = super::switch_group(theme)
+    let mut appearance = super::switch_group(theme)
         .child(setting_row(
             Some("palette"),
             "Skin",
@@ -168,8 +172,9 @@ pub fn render_settings_view(
             ),
             true,
             theme,
-        ))
-        .child(setting_row(
+        ));
+    if show_matugen {
+        appearance = appearance.child(setting_row(
             Some("palette"),
             "Dux Matugen",
             "Follow your desktop colors.",
@@ -179,6 +184,7 @@ pub fn render_settings_view(
             true,
             theme,
         ));
+    }
 
     // 2. Protection & Network
     let st_ks = store.clone();
@@ -328,7 +334,75 @@ pub fn render_settings_view(
             },
         ));
 
-    // 5. Account + About
+    // 5. Updates (GitHub Releases self-updater)
+    let (update_desc, update_btn_label) = update_status.presentation();
+    let update_is_avail = update_status.is_available();
+    let st_update_action = store.clone();
+    let st_auto_updates = store.clone();
+    let update_control: AnyElement = if let Some(label) = update_btn_label {
+        let is_install = matches!(
+            update_status,
+            UpdateStatus::Available(_) | UpdateStatus::Managed(_)
+        );
+        let (bg, fg, hover_bg) = if update_is_avail {
+            (theme.accent, theme.on_accent, theme.accent_hover)
+        } else {
+            (theme.soft, theme.ink, theme.select)
+        };
+        div()
+            .flex_none()
+            .child(pill_btn(
+                theme,
+                "set-update-action",
+                label,
+                None,
+                32.0,
+                bg,
+                fg,
+                None,
+                hover_bg,
+                false,
+                move |_, _, cx| {
+                    st_update_action.update(cx, |s, cx| {
+                        if is_install {
+                            s.install_update(cx);
+                        } else {
+                            s.check_for_updates(cx);
+                        }
+                    });
+                },
+            ))
+            .into_any_element()
+    } else {
+        div().flex_none().into_any_element()
+    };
+    let updates_section = super::switch_group(theme)
+        .child(setting_row(
+            Some("sync"),
+            "App updates",
+            update_desc,
+            update_control,
+            false,
+            theme,
+        ))
+        .child(setting_row(
+            Some("radar"),
+            "Automatic checks",
+            "Check GitHub for new releases on launch and daily.",
+            m3_switch(
+                "set-auto-updates-sw",
+                check_for_updates,
+                false,
+                theme,
+                move |_, _, cx| {
+                    st_auto_updates.update(cx, HadalStore::toggle_check_for_updates);
+                },
+            ),
+            true,
+            theme,
+        ));
+
+    // 6. Account + About
     let st_signout = store.clone();
     let st_about = store.clone();
     let account = settings_segment(theme).child(
@@ -459,6 +533,7 @@ pub fn render_settings_view(
         .child(settings_section("Protection & Network", protection, theme))
         .child(settings_section("Startup", startup, theme))
         .child(settings_section("Applications & Gaming", apps_section, theme))
+        .child(settings_section("Updates", updates_section, theme))
         .child(settings_section("Account", account, theme))
         .child(about_seg);
 

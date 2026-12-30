@@ -76,6 +76,12 @@ pub(super) fn dialog(
                 action,
             )
         }
+        Confirmation::DisconnectForDirect => (
+            "Disconnect & turn off Killswitch?".to_owned(),
+            "Killswitch + DNS Lock is currently on. Disconnecting without turning it off would block your direct internet connection.",
+            "Disconnecting will turn off Killswitch so your game and apps can use your direct connection.",
+            "Disconnect",
+        ),
     };
     let cancel = cx.listener(|view, _: &gpui::ClickEvent, _, cx| {
         view.store.update(cx, HadalStore::cancel_confirmation);

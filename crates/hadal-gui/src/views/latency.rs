@@ -91,6 +91,9 @@ impl Probe {
 
 // The window drops this task when Home leaves the render tree.
 pub(super) fn live(store: &Entity<HadalStore>, window: &mut Window, cx: &mut App) -> Option<f32> {
+    if let Some(ms) = store.read(cx).demo_live_ping_ms {
+        return Some(ms);
+    }
     let probe = window.use_keyed_state("home-latency", cx, |_, cx| Probe::start(store.clone(), cx));
     probe.read(cx).reading(route(store.read(cx)))
 }

@@ -47,6 +47,13 @@ impl HadalTheme {
         self.skin == Skin::Slipstream
     }
 
+    /// Calm neutral baseline color for "Direct (No VPN)" in Gaming Boost comparisons
+    /// so Direct never competes visually with semantic good (accent/ok) or bad (danger) colors.
+    #[must_use]
+    pub fn direct_baseline(&self) -> Hsla {
+        self.muted
+    }
+
     pub fn font(&self) -> &'static str {
         if self.is_slipstream() {
             FONT_SLIPSTREAM
@@ -218,6 +225,20 @@ pub fn apply_palette(dark: bool, pal: &HadalTheme, cx: &mut App) {
     };
     theme.colors.popover = pal.surface;
     theme.colors.popover_foreground = pal.ink;
+}
+
+/// Returns `true` when Dux Shell / Matugen's live palette cache file exists on disk.
+#[must_use]
+pub fn dux_palette_available() -> bool {
+    let Some(dir) = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
+        })
+    else {
+        return false;
+    };
+    dir.join("dms/dms-colors.json").is_file()
 }
 
 /// Reads the live Dux Shell / Matugen palette from `$XDG_CACHE_HOME/dms/dms-colors.json`

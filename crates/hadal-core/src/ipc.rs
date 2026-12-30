@@ -90,6 +90,7 @@ pub enum DaemonRequest {
     DetectGameServer {
         aliases: Vec<String>,
     },
+    CancelGamingScan,
     Shutdown,
 }
 

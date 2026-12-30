@@ -82,6 +82,61 @@ pub struct GamingScanReport {
     pub resolved_region_label: Option<String>,
 }
 
+/// Real-time progress stages emitted while a Gaming Boost scan is in flight.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GamingScanProgress {
+    DetectingServer {
+        game_name: String,
+    },
+    DetectedServer {
+        label: String,
+        remote_ip: String,
+        remote_port: u16,
+        protocol: String,
+    },
+    ProbingRelays {
+        cluster_count: usize,
+    },
+    SwitchingToDatacenterProbe {
+        region_label: String,
+    },
+    VerifyingRelays {
+        completed: usize,
+        total: usize,
+        best_location: Option<String>,
+        best_ms: Option<f64>,
+    },
+    ConfirmingFinalists {
+        count: usize,
+    },
+}
+
+impl GamingScanReport {
+    /// Returns the best candidate's verified (or estimated) RTT in milliseconds.
+    #[must_use]
+    pub fn best_candidate_rtt_ms(&self) -> Option<f64> {
+        let best = self
+            .candidates
+            .iter()
+            .find(|c| c.verified_tunnel_ms.is_some())
+            .or_else(|| self.candidates.first())?;
+        Some(best.verified_tunnel_ms.unwrap_or(best.estimated_total_ms))
+    }
+
+    /// True when a direct WAN baseline was measured and beats the best VPN candidate
+    /// (i.e. every tested VPN route adds latency over playing without VPN).
+    #[must_use]
+    pub fn direct_beats_best_vpn(&self) -> bool {
+        match (
+            self.baseline_direct.as_ref().map(|b| b.avg_ms),
+            self.best_candidate_rtt_ms(),
+        ) {
+            (Some(direct), Some(best_vpn)) => best_vpn > direct,
+            _ => false,
+        }
+    }
+}
+
 fn make_region(
     id: &str,
     label: &str,
@@ -106,12 +161,18 @@ fn aws_region_entry(code: &str) -> Option<(&'static str, &'static str, f64, f64)
         "eu-central-1" => Some(("Europe · Frankfurt", "Europe", 50.1109, 8.6821)),
         "eu-west-1" => Some(("Europe · Ireland (Dublin)", "Europe", 53.3498, -6.2603)),
         "eu-west-2" => Some(("Europe · United Kingdom (London)", "Europe", 51.5072, -0.1276)),
+        "eu-west-3" => Some(("Europe · France (Paris)", "Europe", 48.8566, 2.3522)),
+        "eu-south-1" => Some(("Europe · Italy (Milan)", "Europe", 45.4642, 9.1900)),
+        "eu-north-1" => Some(("Europe · Sweden (Stockholm)", "Europe", 59.3293, 18.0686)),
         "us-east-1" => Some(("NA-East · N. Virginia", "North America", 39.0438, -77.4874)),
         "us-east-2" => Some(("NA-East · Ohio", "North America", 40.0992, -82.806)),
         "us-west-1" => Some(("NA-West · N. California", "North America", 37.3382, -121.8863)),
         "us-west-2" => Some(("NA-West · Oregon", "North America", 45.8399, -119.7006)),
         "ca-central-1" => Some(("Canada · Montreal", "North America", 45.5017, -73.5673)),
         "sa-east-1" => Some(("Brazil · São Paulo", "South America", -23.5505, -46.6333)),
+        "me-south-1" => Some(("Middle East · Bahrain", "Middle East", 26.2285, 50.586)),
+        "me-central-1" => Some(("Middle East · UAE", "Middle East", 24.4539, 54.3773)),
+        "af-south-1" => Some(("Africa · Cape Town", "Africa", -33.9249, 18.4241)),
         "ap-northeast-1" => Some(("Asia · Tokyo", "Asia", 35.6762, 139.6503)),
         "ap-northeast-2" => Some(("Asia · Seoul", "Asia", 37.5665, 126.978)),
         "ap-southeast-1" => Some(("Asia · Singapore", "Asia", 1.3521, 103.8198)),
@@ -218,51 +279,99 @@ pub fn builtin_games() -> Vec<GameProfile> {
         ),
         (
             "na-va",
-            "NA-East · Virginia",
+            "NA-East · Virginia (AWS)",
             "North America",
             "ping-va.ds.on.epicgames.com",
             39.0438,
             -77.4874,
         ),
         (
+            "na-va-gcp",
+            "NA-East · Virginia (GCP)",
+            "North America",
+            "storage.us-east4.rep.googleapis.com",
+            39.0438,
+            -77.4874,
+        ),
+        (
             "na-oh",
-            "NA-East · Ohio",
+            "NA-East · Ohio (AWS)",
             "North America",
             "ping-oh.ds.on.epicgames.com",
             40.0992,
             -82.806,
         ),
         (
+            "na-oh-gcp",
+            "NA-East · Ohio (GCP)",
+            "North America",
+            "storage.us-east5.rep.googleapis.com",
+            40.0992,
+            -82.806,
+        ),
+        (
             "na-tx",
-            "NA-Central · Texas (Dallas)",
+            "NA-Central · Texas (AWS)",
             "North America",
             "ping-tx.ds.on.epicgames.com",
             32.7767,
             -96.797,
         ),
         (
+            "na-tx-gcp",
+            "NA-Central · Texas (GCP)",
+            "North America",
+            "storage.us-south1.rep.googleapis.com",
+            32.7767,
+            -96.797,
+        ),
+        (
             "na-ia",
-            "NA-Central · Iowa",
+            "NA-Central · Iowa (AWS)",
             "North America",
             "ping-ia.ds.on.epicgames.com",
             41.5868,
             -93.625,
         ),
         (
+            "na-ia-gcp",
+            "NA-Central · Iowa (GCP)",
+            "North America",
+            "storage.us-central1.rep.googleapis.com",
+            41.5868,
+            -93.625,
+        ),
+        (
             "na-or",
-            "NA-West · Oregon",
+            "NA-West · Oregon (AWS)",
             "North America",
             "ping-or.ds.on.epicgames.com",
             45.8399,
             -119.7006,
         ),
         (
+            "na-or-gcp",
+            "NA-West · Oregon (GCP)",
+            "North America",
+            "storage.us-west1.rep.googleapis.com",
+            45.8399,
+            -119.7006,
+        ),
+        (
             "na-ncal",
-            "NA-West · N. California",
+            "NA-West · N. California (AWS)",
             "North America",
             "ping-ncal.ds.on.epicgames.com",
             37.3382,
             -121.8863,
+        ),
+        (
+            "na-ncal-gcp",
+            "NA-West · Los Angeles (GCP)",
+            "North America",
+            "storage.us-west2.rep.googleapis.com",
+            34.0522,
+            -118.2437,
         ),
         (
             "na-mx",
@@ -274,25 +383,49 @@ pub fn builtin_games() -> Vec<GameProfile> {
         ),
         (
             "sa-br",
-            "Brazil · São Paulo",
+            "Brazil · São Paulo (AWS)",
             "South America",
             "ping-sao.ds.on.epicgames.com",
             -23.5505,
             -46.6333,
         ),
         (
+            "sa-br-gcp",
+            "Brazil · São Paulo (GCP)",
+            "South America",
+            "storage.southamerica-east1.rep.googleapis.com",
+            -23.5505,
+            -46.6333,
+        ),
+        (
             "ap-tok",
-            "Asia · Tokyo",
+            "Asia · Tokyo (AWS)",
             "Asia",
             "ping-tok.ds.on.epicgames.com",
             35.6762,
             139.6503,
         ),
         (
+            "ap-tok-gcp",
+            "Asia · Tokyo (GCP)",
+            "Asia",
+            "storage.asia-northeast1.rep.googleapis.com",
+            35.6762,
+            139.6503,
+        ),
+        (
             "oce-syd",
-            "Oceania · Sydney",
+            "Oceania · Sydney (AWS)",
             "Oceania",
             "ping-syd.ds.on.epicgames.com",
+            -33.8688,
+            151.2093,
+        ),
+        (
+            "oce-syd-gcp",
+            "Oceania · Sydney (GCP)",
+            "Oceania",
+            "storage.australia-southeast1.rep.googleapis.com",
             -33.8688,
             151.2093,
         ),
@@ -306,17 +439,33 @@ pub fn builtin_games() -> Vec<GameProfile> {
         ),
         (
             "me-mum",
-            "Middle East · Mumbai",
+            "Middle East · Mumbai (AWS)",
             "Middle East",
             "ping-mum.ds.on.epicgames.com",
             19.076,
             72.8777,
         ),
         (
+            "me-mum-gcp",
+            "Middle East · Mumbai (GCP)",
+            "Middle East",
+            "storage.asia-south1.rep.googleapis.com",
+            19.076,
+            72.8777,
+        ),
+        (
             "me-il",
-            "Middle East · Israel",
+            "Middle East · Israel (AWS)",
             "Middle East",
             "ping-il.ds.on.epicgames.com",
+            32.0853,
+            34.7818,
+        ),
+        (
+            "me-il-gcp",
+            "Middle East · Tel Aviv (GCP)",
+            "Middle East",
+            "storage.me-west1.rep.googleapis.com",
             32.0853,
             34.7818,
         ),
@@ -449,10 +598,13 @@ pub fn builtin_games() -> Vec<GameProfile> {
             "Apex Legends",
             &[
                 "eu-central-1",
+                "eu-west-2",
+                "eu-north-1",
                 "us-east-1",
                 "us-east-2",
                 "us-west-2",
                 "sa-east-1",
+                "me-south-1",
                 "ap-northeast-1",
                 "ap-southeast-1",
                 "ap-east-1",
@@ -467,12 +619,15 @@ pub fn builtin_games() -> Vec<GameProfile> {
                 "eu-central-1",
                 "eu-west-1",
                 "eu-west-2",
+                "eu-north-1",
                 "us-east-1",
                 "us-east-2",
                 "us-west-1",
                 "us-west-2",
                 "ca-central-1",
                 "sa-east-1",
+                "me-south-1",
+                "af-south-1",
                 "ap-northeast-2",
                 "ap-northeast-1",
                 "ap-southeast-1",
@@ -494,6 +649,7 @@ pub fn builtin_games() -> Vec<GameProfile> {
                 "us-west-2",
                 "ca-central-1",
                 "sa-east-1",
+                "me-south-1",
                 "ap-northeast-2",
                 "ap-northeast-1",
                 "ap-southeast-1",
@@ -526,11 +682,20 @@ pub fn builtin_games() -> Vec<GameProfile> {
                 "eu-central-1",
                 "eu-west-1",
                 "eu-west-2",
+                "eu-west-3",
+                "eu-south-1",
+                "eu-north-1",
                 "us-east-1",
+                "us-east-2",
+                "us-west-1",
                 "us-west-2",
                 "sa-east-1",
+                "me-central-1",
+                "af-south-1",
                 "ap-northeast-1",
+                "ap-northeast-2",
                 "ap-southeast-1",
+                "ap-south-1",
                 "ap-southeast-2",
             ],
             &["cs2", "cs2.exe"],
@@ -545,6 +710,8 @@ pub fn builtin_games() -> Vec<GameProfile> {
                 "us-east-1",
                 "us-west-2",
                 "sa-east-1",
+                "me-south-1",
+                "af-south-1",
                 "ap-northeast-1",
                 "ap-southeast-1",
                 "ap-southeast-2",
@@ -557,9 +724,11 @@ pub fn builtin_games() -> Vec<GameProfile> {
             &[
                 "eu-central-1",
                 "eu-west-2",
+                "eu-north-1",
                 "us-east-1",
                 "us-west-1",
                 "sa-east-1",
+                "me-south-1",
                 "ap-northeast-1",
                 "ap-northeast-2",
                 "ap-southeast-1",
@@ -582,6 +751,27 @@ pub fn find_game_region(game_id: &str, region_id: &str) -> Option<GameRegion> {
             .into_iter()
             .find(|r| r.id.eq_ignore_ascii_case(region_id))
     })
+}
+
+/// Resolve a game region dynamically when `region_id` is `"auto"` or empty by selecting the
+/// geographically closest region to `user_coords` (avoiding any Europe-hardcoded default).
+pub fn resolve_auto_game_region(
+    game_id: &str,
+    region_id: &str,
+    user_coords: Option<(f64, f64)>,
+) -> Option<GameRegion> {
+    let trimmed = region_id.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+        if let Some(exact) = find_game_region(game_id, trimmed) {
+            return Some(exact);
+        }
+    }
+    if let Some((lat, lon)) = user_coords {
+        if let Some(nearest) = find_nearest_game_region(game_id, lat, lon, None) {
+            return Some(nearest);
+        }
+    }
+    find_game_profile(game_id).and_then(|g| g.regions.into_iter().next())
 }
 
 /// Match detected live server coordinates (and optional ISP/cloud org hint) to the nearest

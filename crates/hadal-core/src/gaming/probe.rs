@@ -17,6 +17,9 @@ use crate::gaming::types::{
 use crate::servers::Cluster;
 
 const MAX_PROBE_WORKERS: usize = 16;
+/// Number of geographic corridor Surfshark cities probed in Stage 1 so secondary regional hubs
+/// (e.g. Sofia/Bucharest, or secondary NA/APAC corridor cities) are not squeezed out.
+pub const CANDIDATE_CLUSTER_LIMIT: usize = 20;
 
 /// Production [`NetworkProber`] executing `ping` and system DNS lookups.
 #[derive(Debug, Default, Clone, Copy)]
@@ -377,7 +380,7 @@ pub async fn probe_gaming_candidates_with_coords(
 ) -> Result<GamingScanReport> {
     let (target_host, resolved_coords) = resolve_gaming_target(game_id, region_id, custom_host)?;
     let target_coords = override_target_coords.or(resolved_coords);
-    let selected = select_candidate_clusters(clusters, user_coords, target_coords, 12);
+    let selected = select_candidate_clusters(clusters, user_coords, target_coords, CANDIDATE_CLUSTER_LIMIT);
 
     // Resolve target IPv4 pool once so baseline_direct, game_cidrs, and Stage-2 tunnel
     // verification all measure the exact same pinned target IPv4 address.

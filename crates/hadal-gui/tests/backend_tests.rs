@@ -1552,19 +1552,19 @@ fn split_mode_requires_confirmation_in_both_skins(cx: &mut gpui::TestAppContext)
             .filter(|r| matches!(r, DaemonRequest::UpdateSplitTunnel(_)))
             .count()
     };
-    let mut current = SplitMode::Bypass;
+    let mut current = SplitMode::Off;
     for skin in [Skin::MaterialExpressive, Skin::Slipstream] {
         store.update(cx, |s, cx| {
             s.settings.skin = skin;
             cx.notify();
         });
         view.run_until_parked();
-        click(&mut view, "Bypass VPN");
+        click(&mut view, "Off");
         assert!(view.debug_bounds("change-confirmation").is_none());
         for (label, mode) in [
+            ("Bypass VPN", SplitMode::Bypass),
             ("Route via VPN", SplitMode::OnlyVpn),
             ("Off", SplitMode::Off),
-            ("Bypass VPN", SplitMode::Bypass),
         ] {
             let before = request_count();
             click(&mut view, label);
@@ -1738,4 +1738,99 @@ fn middle_scroll_moves_only_the_target_and_consumes_the_stop_click(cx: &mut gpui
         assert!(view.debug_bounds("middle-scroll-anchor").is_none());
         assert!(store.read_with(cx, |s, _| s.expanded_countries.is_empty()));
     }
+}
+
+#[tokio::test]
+async fn gaming_scan_refuses_connect_when_direct_is_faster_and_honors_cancel() {
+    use hadal_core::{PingStats, ScanControl};
+
+    let h = new_harness();
+    // Best VPN (46.8 ms) is slower than Direct (41.2 ms)
+    *h.daemon.auto_scan_report.lock().unwrap() = Some(GamingScanReport {
+        game_id: "fortnite".into(),
+        region_id: "detected".into(),
+        target_host: "34.179.197.200".into(),
+        resolved_target_ip: Some("34.179.197.200".into()),
+        baseline_direct: Some(PingStats {
+            target: "34.179.197.200".into(),
+            min_ms: 40.5,
+            avg_ms: 41.2,
+            max_ms: 42.1,
+            mdev_ms: 0.4,
+            loss_pct: 0.0,
+        }),
+        active_tunnel_ping: None,
+        active_tunnel_label: None,
+        wan_pmtu: 1500,
+        recommended_mtu: 1420,
+        candidates: vec![EndpointCandidate {
+            cluster_id: "de-fra".into(),
+            domain: "de-fra.prod.surfshark.com".into(),
+            endpoint_ip: "45.150.174.96".into(),
+            location: "Frankfurt".into(),
+            country: "Germany".into(),
+            load: Some(23),
+            direct_rtt_ms: 44.0,
+            estimated_total_ms: 45.2,
+            verified_tunnel_ms: Some(46.8),
+            verified_mdev_ms: Some(0.5),
+            verified_loss_pct: Some(0.0),
+        }],
+        game_cidrs: vec!["34.179.197.0/24".into()],
+        detected_server: None,
+        resolved_region_label: Some("Frankfurt, Germany".into()),
+    });
+
+    // Scan & Connect stops cleanly without sending DaemonRequest::Connect
+    let (report, connected) = h
+        .ctrl
+        .connect_gaming_best_auto_with_control("fortnite", None, false, ScanControl::default())
+        .await
+        .expect("scan should succeed");
+    assert!(report.direct_beats_best_vpn());
+    assert!(!connected);
+    assert!(h
+        .daemon
+        .sent_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|r| !matches!(r, DaemonRequest::Connect(_))));
+
+    // Pre-canceled scan never connects even when VPN would win
+    let report_fast = {
+        let mut r = report;
+        r.candidates[0].verified_tunnel_ms = Some(35.0);
+        r
+    };
+    *h.daemon.auto_scan_report.lock().unwrap() = Some(report_fast);
+    let cancel = Arc::new(AtomicBool::new(true));
+    let err = h
+        .ctrl
+        .connect_gaming_best_auto_with_control(
+            "fortnite",
+            None,
+            false,
+            ScanControl::new(cancel, None),
+        )
+        .await
+        .expect_err("canceled scan must not connect");
+    assert!(err.to_lowercase().contains("cancel"));
+    assert!(h
+        .daemon
+        .sent_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|r| !matches!(r, DaemonRequest::Connect(_))));
+
+    // Explicit cancel forwards DaemonRequest::CancelGamingScan to hadald
+    h.ctrl.cancel_gaming_scan().await;
+    assert!(h
+        .daemon
+        .sent_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| matches!(r, DaemonRequest::CancelGamingScan)));
 }

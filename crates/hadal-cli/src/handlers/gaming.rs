@@ -1,7 +1,7 @@
 use hadal_core::{
-    builtin_games, fetch_wan_user_location_via_daemon, find_game_region, infer_user_coords,
-    scan_gaming_with_deps, Cluster, DaemonRequest, HadalError, KeyRegistrar, Result, TunnelState,
-    DEFAULT_WG_PORT,
+    builtin_games, fetch_wan_user_location_via_daemon, infer_user_coords, lookup_ip_geo_coords,
+    resolve_auto_game_region, scan_gaming_with_deps, Cluster, DaemonRequest, HadalError,
+    KeyRegistrar, Result, TunnelState, DEFAULT_WG_PORT,
 };
 
 use crate::context::CliContext;
@@ -10,15 +10,22 @@ use crate::handlers::tunnel::{build_connect_spec, ConnectSpecInput};
 
 async fn resolve_wan_user_coords(ctx: &CliContext, clusters: &[Cluster]) -> Option<(f64, f64)> {
     let daemon_state = ctx.daemon.status().await.ok().map(|s| s.state);
-    let loc = if matches!(
+    let via_control = matches!(
         daemon_state,
         Some(TunnelState::Protected | TunnelState::KillswitchLocked)
-    ) {
+    );
+    let loc = if via_control {
         fetch_wan_user_location_via_daemon(ctx.daemon.as_ref()).await?
     } else {
         ctx.api.get_user_location().await.ok()?
     };
-    infer_user_coords(&loc, clusters)
+    if let Some(coords) = infer_user_coords(&loc, clusters) {
+        return Some(coords);
+    }
+    if !loc.secured {
+        return lookup_ip_geo_coords(ctx.daemon.as_ref(), &loc.ip, via_control).await;
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -37,16 +44,20 @@ pub async fn handle_gaming(
         return Ok(());
     }
 
-    let target_host = host
-        .clone()
-        .or_else(|| find_game_region(&game, &region).map(|r| r.ping_host))
-        .ok_or_else(|| HadalError::Custom(format!("Unknown region {game}/{region}")))?;
-
-    ctx.println(format!(
-        "Scanning Surfshark routes for {game}/{region} ({target_host})..."
-    ))?;
     let clusters = ctx.api.get_clusters().await?;
     let user_coords = resolve_wan_user_coords(ctx, &clusters).await;
+
+    let (effective_region, target_host) = if let Some(ref h) = host {
+        (region.clone(), h.clone())
+    } else {
+        let resolved = resolve_auto_game_region(&game, &region, user_coords)
+            .ok_or_else(|| HadalError::Custom(format!("Unknown region {game}/{region}")))?;
+        (resolved.id, resolved.ping_host)
+    };
+
+    ctx.println(format!(
+        "Scanning Surfshark routes for {game}/{effective_region} ({target_host})..."
+    ))?;
     let registrar: Option<&dyn KeyRegistrar> = if no_verify {
         None
     } else {
@@ -60,7 +71,7 @@ pub async fn handle_gaming(
         registrar,
         &clusters,
         &game,
-        &region,
+        &effective_region,
         host.as_deref(),
         user_coords,
     )
@@ -69,6 +80,12 @@ pub async fn handle_gaming(
     ctx.println(format_gaming_report(&report))?;
 
     if connect {
+        if report.direct_beats_best_vpn() {
+            ctx.println(
+                "\nDirect connection is faster than every tested VPN route — not connecting.",
+            )?;
+            return Ok(());
+        }
         let best = report
             .candidates
             .first()

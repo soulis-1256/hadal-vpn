@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use gpui::{
-    Anchor, AnimationExt, AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
-    div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnimationExt, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, anchored, div, point, prelude::FluentBuilder as _, px, relative,
 };
-use hadal_core::{EndpointCandidate, TunnelState};
+use hadal_core::{EndpointCandidate, GamingScanProgress, GamingScanReport, TunnelState};
 
 use crate::store::{GamingRunMode, HadalStore};
 use crate::theme::{FONT_MONO, HadalTheme};
@@ -15,11 +15,277 @@ use crate::views::{
     menu_chevron, pill_btn, setting_row, settings_section,
 };
 
-/// Seamless Material 3 Expressive Gaming Boost view:
-/// - Region/server dropdown is intentionally hidden.
-/// - On Scan / Connect Best, `hadald` automatically inspects the selected running game's live
-///   sockets (`NETLINK_SOCK_DIAG` + `nf_conntrack`) to detect the active match server on-demand.
-/// - Includes a quiet collapsible "Manual server / IP" override for power users.
+fn detected_server_card(
+    title: String,
+    ip: &str,
+    port: u16,
+    protocol: &str,
+    theme: &HadalTheme,
+) -> AnyElement {
+    let slip = theme.is_slipstream();
+    div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(9.5))
+        .rounded(theme.radius(14.0))
+        .bg(theme.select.opacity(if slip { 0.55 } else { 0.65 }))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(if slip { 15.0 } else { 13.5 }))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.ink)
+                .truncate()
+                .child(format!("Detected · {title}")),
+        )
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(11.5))
+                .text_color(theme.muted)
+                .truncate()
+                .child(format!("{ip}:{port} · {}", protocol.to_uppercase())),
+        )
+        .into_any_element()
+}
+
+fn determinate_progress_bar(fraction: f32, theme: &HadalTheme) -> AnyElement {
+    let frac = fraction.clamp(0.04, 1.0);
+    let slip = theme.is_slipstream();
+    div()
+        .w_full()
+        .h(px(if slip { 6.0 } else { 7.0 }))
+        .rounded(theme.radius(99.0))
+        .bg(if slip { theme.frame } else { theme.soft })
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(frac))
+                .rounded(theme.radius(99.0))
+                .bg(theme.accent),
+        )
+        .into_any_element()
+}
+
+/// Option C: strict 2-color trackless proportional comparison card shared across Slipstream
+/// and Material Expressive.
+/// - Direct (No VPN) is ALWAYS the calm neutral baseline (`theme.direct_baseline()`).
+/// - Best VPN / With VPN + verdict + delta badge are `theme.ok` when VPN is faster/equal
+///   and `theme.danger` when VPN is slower than Direct.
+#[allow(clippy::too_many_arguments)]
+fn render_comparison_card(
+    base_avg: Option<f64>,
+    compare_ms: Option<f64>,
+    compare_label: &str,
+    is_connected_vpn: bool,
+    direct_wins: bool,
+    animate: bool,
+    theme: &HadalTheme,
+) -> AnyElement {
+    let slip = theme.is_slipstream();
+    let delta_ms = match (base_avg, compare_ms) {
+        (Some(b), Some(c)) => Some(c - b),
+        _ => None,
+    };
+    let vpn_is_worse = delta_ms.is_some_and(|d| d > 0.0) || direct_wins;
+    let direct_color = theme.direct_baseline();
+    let vpn_color = if vpn_is_worse {
+        theme.danger
+    } else {
+        theme.ok
+    };
+    let pill_fg = if vpn_is_worse {
+        theme.on_danger
+    } else {
+        theme.on_accent
+    };
+
+    let verdict_text = match delta_ms {
+        Some(d) if d > 0.0 => {
+            if slip {
+                "DIRECT IS FASTER"
+            } else {
+                "Direct is faster"
+            }
+        }
+        Some(_) => {
+            if is_connected_vpn {
+                if slip {
+                    "VPN BOOST ACTIVE"
+                } else {
+                    "VPN Boost active"
+                }
+            } else if slip {
+                "VPN BOOST AVAILABLE"
+            } else {
+                "VPN Boost available"
+            }
+        }
+        None => {
+            if slip {
+                "BEST VPN ROUTE"
+            } else {
+                "Best VPN route"
+            }
+        }
+    };
+
+    let max_ms = base_avg
+        .unwrap_or(0.0)
+        .max(compare_ms.unwrap_or(0.0))
+        .max(0.1);
+
+    let bar_row = |idx: usize,
+                   name: String,
+                   ms: Option<f64>,
+                   bar_color: Hsla,
+                   val_color: Hsla|
+     -> AnyElement {
+        let frac = ms
+            .map(|v| (v / max_ms).clamp(0.05, 1.0) as f32)
+            .unwrap_or(0.0);
+        let swatch = div()
+            .size(px(8.0))
+            .rounded(theme.radius(2.0))
+            .bg(bar_color)
+            .flex_none();
+
+        let label_el = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(swatch)
+            .child(
+                div()
+                    .text_size(px(if slip { 13.0 } else { 12.0 }))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.muted)
+                    .truncate()
+                    .child(if slip { name.to_uppercase() } else { name }),
+            );
+
+        let val_el = div()
+            .font_family(FONT_MONO)
+            .text_size(px(13.5))
+            .font_weight(FontWeight::BOLD)
+            .text_color(val_color)
+            .flex_none()
+            .child(
+                ms.map(|v| format!("{v:.1} ms"))
+                    .unwrap_or_else(|| "Unavailable".to_string()),
+            );
+
+        let bar_el = ms.map(|_| {
+            let base = div()
+                .h(px(10.0))
+                .rounded(theme.radius(99.0))
+                .bg(bar_color);
+            if animate {
+                base.with_animation(
+                    ("boost-prop-bar", idx),
+                    entrance(420),
+                    move |el, t| el.w(relative(t * frac)),
+                )
+                .into_any_element()
+            } else {
+                base.w(relative(frac)).into_any_element()
+            }
+        });
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.5))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(label_el)
+                    .child(val_el),
+            )
+            .children(bar_el)
+            .into_any_element()
+    };
+
+    div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(11.0))
+        .rounded(theme.radius(16.0))
+        .bg(theme.panel)
+        .when(!slip, |el| {
+            el.border_1().border_color(theme.line.opacity(0.65))
+        })
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    if slip {
+                        super::slipstream::display(16.0)
+                    } else {
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                    }
+                    .text_color(vpn_color)
+                    .child(verdict_text),
+                )
+                .when_some(delta_ms, |row, d| {
+                    row.child(
+                        div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(theme.radius(6.0))
+                            .bg(vpn_color)
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pill_fg)
+                            .child(format!("{}{d:.1} ms", if d > 0.0 { "+" } else { "" })),
+                    )
+                }),
+        )
+        .child(bar_row(
+            0,
+            "Direct (No VPN)".to_string(),
+            base_avg,
+            direct_color,
+            theme.ink,
+        ))
+        .when(compare_ms.is_some(), |card| {
+            card.child(bar_row(
+                1,
+                compare_label.to_string(),
+                compare_ms,
+                vpn_color,
+                vpn_color,
+            ))
+        })
+        .into_any_element()
+}
+
+/// Gaming Boost view:
+/// - Auto-detects the running game's live match server on Scan / Scan & Connect.
+/// - Streams live scan stage progress and allows instant cancellation.
+/// - Uses Option C's strict 2-color trackless comparison bars across both skins.
 #[allow(clippy::too_many_lines)]
 pub fn render_gaming_view(
     store: &Entity<HadalStore>,
@@ -38,14 +304,19 @@ pub fn render_gaming_view(
     let game_only = state.settings.game_only_routing;
     let run_mode = state.gaming_run_mode;
     let is_busy = run_mode != GamingRunMode::Idle;
-    let is_scanning = run_mode == GamingRunMode::Scanning;
     let is_connecting_best = run_mode == GamingRunMode::ConnectingBest;
     let tunnel_busy = state.tunnel_busy;
     let has_fresh_report = state.has_fresh_gaming_report();
     let report = state.gaming_report.clone();
+    let progress = state.gaming_progress.clone();
+    let detected_preview = state.gaming_detected_preview.clone();
     let error = state.gaming_error.clone();
     let manual_open = state.gaming_manual_open;
     let daemon_status = state.daemon.status.clone();
+    let demo_mode = state.demo_mode;
+    let is_connected_vpn = daemon_status.state == TunnelState::Protected;
+    let direct_wins =
+        has_fresh_report && report.as_ref().is_some_and(GamingScanReport::direct_beats_best_vpn);
 
     let mut country_by_cluster: HashMap<String, String> = HashMap::new();
     for c in &state.clusters {
@@ -58,10 +329,12 @@ pub fn render_gaming_view(
     let st_game_only = store.clone();
     let st_scan = store.clone();
     let st_best = store.clone();
+    let st_cancel = store.clone();
+    let st_disconnect = store.clone();
     let st_manual = store.clone();
     let soft = theme.soft;
 
-    // 1. Dropdown B: External M3E section header + clean icon-free 46px single-line game picker
+    // 1. External section header + clean 46px single-line game picker
     let game_picker = settings_section(
         "Game · Auto-detect server",
         div().w_full().child(
@@ -114,7 +387,7 @@ pub fn render_gaming_view(
         theme,
     );
 
-    // 2. Game-Only Split toggle segment (icon-free for a clean Gaming Boost layout)
+    // 2. Game-Only Split toggle segment
     let split_card = super::switch_group(theme).child(setting_row(
         None,
         "Game-Only Split",
@@ -134,65 +407,138 @@ pub fn render_gaming_view(
         theme,
     ));
 
-    // 3. Smart Scan / Rescan + Scan & Connect / Connect Best (zero redundant button icons)
-    let actions_disabled = is_busy || tunnel_busy;
-    let scan_label = if is_scanning {
-        "Scanning…"
-    } else if has_fresh_report {
-        "Rescan"
+    // 3. Context-aware action row:
+    // - Scanning: full-width Cancel Scan button (aborts daemon probe immediately).
+    // - Direct faster + VPN connected: Rescan | Disconnect VPN (danger).
+    // - Direct faster + disconnected: full-width Rescan (omit right button).
+    // - Otherwise: Scan/Rescan | Scan & Connect / Connect Best.
+    let actions = if is_busy {
+        div().w_full().flex().flex_row().child(div().flex_1().child(
+            pill_btn(
+                theme,
+                "gaming-cancel-btn",
+                "Cancel Scan",
+                None,
+                40.0,
+                theme.soft,
+                theme.ink,
+                None,
+                theme.select,
+                false,
+                move |_, _, cx| {
+                    st_cancel.update(cx, HadalStore::cancel_gaming_scan);
+                },
+            ),
+        ))
+    } else if direct_wins && !is_connected_vpn {
+        div().w_full().flex().flex_row().child(div().flex_1().child(
+            pill_btn(
+                theme,
+                "gaming-scan-btn",
+                "Rescan",
+                None,
+                40.0,
+                theme.soft,
+                theme.ink,
+                None,
+                theme.select,
+                tunnel_busy,
+                move |_, _, cx| {
+                    st_scan.update(cx, |s, cx| s.run_gaming_scan(false, cx));
+                },
+            ),
+        ))
+    } else if direct_wins && is_connected_vpn {
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(px(8.0))
+            .child(div().flex_1().child(pill_btn(
+                theme,
+                "gaming-scan-btn",
+                "Rescan",
+                None,
+                40.0,
+                theme.soft,
+                theme.ink,
+                None,
+                theme.select,
+                tunnel_busy,
+                move |_, _, cx| {
+                    st_scan.update(cx, |s, cx| s.run_gaming_scan(false, cx));
+                },
+            )))
+            .child(div().flex_1().child(pill_btn(
+                theme,
+                "gaming-disconnect-btn",
+                if tunnel_busy {
+                    "Disconnecting…"
+                } else {
+                    "Disconnect VPN"
+                },
+                None,
+                40.0,
+                theme.danger,
+                theme.on_danger,
+                None,
+                theme.danger_hover,
+                tunnel_busy,
+                move |_, _, cx| {
+                    st_disconnect.update(cx, HadalStore::request_disconnect_for_direct);
+                },
+            )))
     } else {
-        "Scan"
+        let scan_label = if has_fresh_report { "Rescan" } else { "Scan" };
+        let best_label = if tunnel_busy {
+            "Connecting…"
+        } else if has_fresh_report {
+            "Connect Best"
+        } else {
+            "Scan & Connect"
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(px(8.0))
+            .child(div().flex_1().child(pill_btn(
+                theme,
+                "gaming-scan-btn",
+                scan_label,
+                None,
+                40.0,
+                theme.soft,
+                theme.ink,
+                None,
+                theme.select,
+                tunnel_busy,
+                move |_, _, cx| {
+                    st_scan.update(cx, |s, cx| s.run_gaming_scan(false, cx));
+                },
+            )))
+            .child(div().flex_1().child(pill_btn(
+                theme,
+                "gaming-connect-best-btn",
+                best_label,
+                None,
+                40.0,
+                theme.accent,
+                theme.on_accent,
+                None,
+                theme.accent_hover,
+                tunnel_busy,
+                move |_, _, cx| {
+                    st_best.update(cx, |s, cx| {
+                        if has_fresh_report {
+                            s.connect_best_gaming_cached(cx);
+                        } else {
+                            s.run_gaming_scan(true, cx);
+                        }
+                    });
+                },
+            )))
     };
-    let best_label = if is_connecting_best {
-        "Optimizing…"
-    } else if tunnel_busy {
-        "Connecting…"
-    } else if has_fresh_report {
-        "Connect Best"
-    } else {
-        "Scan & Connect"
-    };
-    let actions = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .gap(px(8.0))
-        .child(div().flex_1().child(pill_btn(
-            theme,
-            "gaming-scan-btn",
-            scan_label,
-            None,
-            40.0,
-            theme.soft,
-            theme.ink,
-            None,
-            theme.select,
-            actions_disabled,
-            move |_, _, cx| {
-                st_scan.update(cx, |s, cx| s.run_gaming_scan(false, cx));
-            },
-        )))
-        .child(div().flex_1().child(pill_btn(
-            theme,
-            "gaming-connect-best-btn",
-            best_label,
-            None,
-            40.0,
-            theme.accent,
-            theme.on_accent,
-            None,
-            theme.accent_hover,
-            actions_disabled,
-            move |_, _, cx| {
-                st_best.update(cx, |s, cx| {
-                    if has_fresh_report {
-                        s.connect_best_gaming_cached(cx);
-                    } else {
-                        s.run_gaming_scan(true, cx);
-                    }
-                });
-            },
-        )));
 
     let mut content = div()
         .w_full()
@@ -207,8 +553,81 @@ pub fn render_gaming_view(
         content = content.children(split_card.take()).children(actions.take());
     }
 
-    // 4. Live scanning indicator
+    // 4. Live scanning progress & instant detected preview
     if is_busy {
+        if let Some((label, ip, port, proto)) = detected_preview {
+            content = content.child(detected_server_card(label, &ip, port, &proto, theme));
+        }
+
+        let (stage_headline, stage_sub, determinate_frac): (String, Option<String>, Option<f32>) =
+            match progress {
+                Some(GamingScanProgress::DetectingServer { game_name }) => (
+                    format!("Detecting live {game_name} match…"),
+                    None,
+                    None,
+                ),
+                Some(GamingScanProgress::DetectedServer { label, .. }) => (
+                    format!("Measuring baseline to {label}…"),
+                    None,
+                    None,
+                ),
+                Some(GamingScanProgress::ProbingRelays { cluster_count }) => (
+                    if cluster_count > 0 {
+                        format!("Probing {cluster_count} regional relays…")
+                    } else {
+                        "Probing regional relays…".to_string()
+                    },
+                    None,
+                    None,
+                ),
+                Some(GamingScanProgress::SwitchingToDatacenterProbe { region_label }) => (
+                    format!("Live server blocks ping — probing {region_label}…"),
+                    Some("Reusing relay measurements for faster results".to_string()),
+                    None,
+                ),
+                Some(GamingScanProgress::VerifyingRelays {
+                    completed,
+                    total,
+                    best_location,
+                    best_ms,
+                }) => {
+                    let frac = if total > 0 {
+                        Some((completed as f32 / total as f32) * 0.9)
+                    } else {
+                        None
+                    };
+                    let sub = match (best_location, best_ms) {
+                        (Some(loc), Some(ms)) => Some(format!("Best so far: {loc} · {ms:.1} ms")),
+                        _ => None,
+                    };
+                    (
+                        format!("Testing WireGuard tunnels ({completed}/{total})…"),
+                        sub,
+                        frac,
+                    )
+                }
+                Some(GamingScanProgress::ConfirmingFinalists { count }) => (
+                    format!("Confirming top {count} routes…"),
+                    None,
+                    Some(0.94),
+                ),
+                None => (
+                    if is_connecting_best {
+                        format!("Detecting live {active_game_name} match & finding fastest route…")
+                    } else {
+                        format!("Detecting live {active_game_name} server & probing relays…")
+                    },
+                    None,
+                    None,
+                ),
+            };
+
+        let progress_bar = match determinate_frac {
+            Some(frac) => determinate_progress_bar(frac, theme),
+            None if theme.is_slipstream() => super::slipstream::scan_progress(theme),
+            None => m3e_wavy_progress_bar(theme),
+        };
+
         content = content.child(
             div()
                 .w_full()
@@ -219,26 +638,26 @@ pub fn render_gaming_view(
                 .border_color(theme.line.opacity(0.65))
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
-                .child(if theme.is_slipstream() {
-                    super::slipstream::scan_progress(theme)
-                } else {
-                    m3e_wavy_progress_bar(theme)
-                })
+                .gap(px(9.0))
+                .child(progress_bar)
                 .child(
                     div()
                         .text_center()
                         .text_size(px(13.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.ink)
-                        .child(if is_connecting_best {
-                            format!(
-                                "Detecting live {active_game_name} match & finding fastest route…"
-                            )
-                        } else {
-                            format!("Detecting live {active_game_name} server & probing relays…")
-                        }),
-                ),
+                        .child(stage_headline),
+                )
+                .when_some(stage_sub, |card, sub| {
+                    card.child(
+                        div()
+                            .text_center()
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.5))
+                            .text_color(theme.muted)
+                            .child(sub),
+                    )
+                }),
         );
     } else if let Some(err_msg) = error {
         let lower_err = err_msg.to_lowercase();
@@ -277,45 +696,19 @@ pub fn render_gaming_view(
                 ),
         );
     } else if let Some(ref rep) = report {
-        // Detected live server badge
+        // Detected live server badge (process name dropped so IP:port · UDP never clips)
         if let Some(ref det) = rep.detected_server {
             let region_lbl = rep
                 .resolved_region_label
                 .clone()
                 .unwrap_or_else(|| format!("{}:{}", det.remote_ip, det.remote_port));
-            content = content.child(
-                div()
-                    .w_full()
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(theme.radius(15.0))
-                    .bg(theme.select.opacity(0.75))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.5))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.ink)
-                            .truncate()
-                            .child(format!("Detected · {region_lbl}")),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(12.0))
-                            .text_color(theme.muted)
-                            .truncate()
-                            .child(format!(
-                                "{}:{} ({}) · {}",
-                                det.remote_ip,
-                                det.remote_port,
-                                det.protocol.to_uppercase(),
-                                det.process_name
-                            )),
-                    ),
-            );
+            content = content.child(detected_server_card(
+                region_lbl,
+                &det.remote_ip,
+                det.remote_port,
+                &det.protocol,
+                theme,
+            ));
         }
 
         // Displayed candidates (prefer verified WireGuard tunnel measurements when present)
@@ -332,7 +725,6 @@ pub fn render_gaming_view(
         let estimates_only =
             !list.is_empty() && list.iter().all(|c| c.verified_tunnel_ms.is_none());
 
-        let is_connected_vpn = daemon_status.state == TunnelState::Protected;
         let base_avg = rep.baseline_direct.as_ref().map(|b| b.avg_ms);
         let active_ip = daemon_status
             .endpoint
@@ -348,129 +740,25 @@ pub fn render_gaming_view(
             daemon_status.cluster_id.as_deref() == Some(cand.cluster_id.as_str()) && idx == 0
         };
 
-        let compare_label = if is_connected_vpn {
-            "With VPN"
-        } else {
-            "Best VPN"
-        };
-        let compare_ms = if is_connected_vpn {
-            list.iter()
-                .enumerate()
-                .find(|(i, c)| matches_active(c, *i))
-                .and_then(|(_, c)| c.verified_tunnel_ms)
-                .or_else(|| rep.active_tunnel_ping.as_ref().map(|p| p.avg_ms))
-                .or_else(|| {
-                    list.first()
-                        .map(|c| c.verified_tunnel_ms.unwrap_or(c.estimated_total_ms))
-                })
-        } else {
-            list.first()
-                .map(|c| c.verified_tunnel_ms.unwrap_or(c.estimated_total_ms))
-        };
-        let delta_ms = match (base_avg, compare_ms) {
-            (Some(b), Some(c)) => Some(c - b),
-            _ => None,
+        let best_cand = list.first().copied();
+        let compare_ms = best_cand
+            .map(|c| c.verified_tunnel_ms.unwrap_or(c.estimated_total_ms))
+            .or_else(|| rep.active_tunnel_ping.as_ref().map(|p| p.avg_ms));
+        let compare_label = match best_cand {
+            Some(best) => format!("Best VPN ({})", best.location),
+            None => "Best VPN".to_string(),
         };
 
-        // Ping comparison strip
-        content = content.child(
-            div()
-                .w_full()
-                .px(px(13.0))
-                .py(px(10.0))
-                .rounded(theme.radius(16.0))
-                .bg(theme.panel)
-                .border_1()
-                .border_color(theme.line.opacity(0.65))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.muted)
-                                .child("Without VPN"),
-                        )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(15.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.ink)
-                                .child(
-                                    base_avg
-                                        .map(|m| format!("{m:.1} ms"))
-                                        .unwrap_or_else(|| "Unavailable".to_string()),
-                                ),
-                        ),
-                )
-                .when_some(compare_ms, |strip, cmp| {
-                    strip.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.muted)
-                                    .child(compare_label),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(15.5))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(theme.ink)
-                                            .child(format!("{cmp:.1} ms")),
-                                    )
-                                    .when_some(delta_ms, |row, d| {
-                                        let is_good = d <= 0.0;
-                                        row.child(
-                                            div()
-                                                .px(px(6.5))
-                                                .py(px(2.0))
-                                                .rounded(theme.radius(6.0))
-                                                .bg(if is_good {
-                                                    theme.ok_bg
-                                                } else {
-                                                    theme.warn_bg
-                                                })
-                                                .font_family(FONT_MONO)
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(if is_good {
-                                                    theme.ok
-                                                } else {
-                                                    theme.warn
-                                                })
-                                                .child(format!(
-                                                    "{}{d:.1}",
-                                                    if d > 0.0 { "+" } else { "" }
-                                                )),
-                                        )
-                                    }),
-                            ),
-                    )
-                }),
-        );
-
-        if theme.is_slipstream() {
-            content = content.child(super::slipstream::comparison(base_avg, compare_ms, theme));
-        }
+        // Option C: 2-color trackless proportional comparison card
+        content = content.child(render_comparison_card(
+            base_avg,
+            compare_ms,
+            &compare_label,
+            is_connected_vpn,
+            direct_wins,
+            !demo_mode,
+            theme,
+        ));
 
         if estimates_only {
             content = content.child(
@@ -489,13 +777,16 @@ pub fn render_gaming_view(
 
         content = content.children(actions.take());
 
-        // Candidate cards
+        // Ranked VPN candidate cards (still clickable even when Direct wins)
         for (idx, cand) in list.into_iter().enumerate() {
             let is_conn = matches_active(cand, idx);
+            let is_top_good = idx == 0 && !direct_wins;
             let has_ver = cand.verified_tunnel_ms.is_some();
             let rtt = cand.verified_tunnel_ms.unwrap_or(cand.estimated_total_ms);
             let loss = cand.verified_loss_pct.unwrap_or(0.0);
             let has_loss = loss > 0.0;
+            let diff_vs_direct = base_avg.map(|b| rtt - b);
+            let is_faster_than_direct = diff_vs_direct.is_some_and(|d| d <= 0.0);
 
             let cc = country_by_cluster
                 .get(&cand.cluster_id)
@@ -506,39 +797,61 @@ pub fn render_gaming_view(
                         .then(|| prefix.to_ascii_uppercase())
                 });
 
-            let ms_color = if is_conn {
-                theme.ok
-            } else if has_loss {
+            let ms_color = if has_loss {
                 theme.warn
-            } else if idx == 0 {
-                theme.accent
+            } else if is_conn {
+                if diff_vs_direct.is_some_and(|d| d > 0.0) {
+                    theme.danger
+                } else {
+                    theme.ok
+                }
+            } else if is_top_good {
+                theme.ok
             } else {
                 theme.ink
             };
 
-            let sub_text = if is_conn {
-                if has_loss {
-                    format!("{loss:.0}% loss")
-                } else {
-                    "Connected".to_string()
+            let (sub_text, sub_color) = if has_loss {
+                (format!("{loss:.0}% loss"), theme.warn)
+            } else if is_conn {
+                match diff_vs_direct {
+                    Some(d) if d > 0.0 => (format!("Connected · +{d:.1} ms"), theme.danger),
+                    _ => ("Connected".to_string(), theme.ok),
                 }
-            } else if has_loss {
-                format!("{loss:.0}% loss")
+            } else if let Some(d) = diff_vs_direct {
+                (
+                    format!("{}{d:.1} ms", if d > 0.0 { "+" } else { "" }),
+                    if d <= 0.0 { theme.ok } else { theme.danger },
+                )
             } else if !has_ver {
-                "estimated".to_string()
-            } else if let Some(load) = cand.load {
-                format!("{load}% load")
+                ("estimated".to_string(), theme.muted)
             } else {
-                String::new()
+                (String::new(), theme.muted)
+            };
+
+            let ip_load_sub = match cand.load {
+                Some(load) => format!("{} · {load}% load", cand.endpoint_ip),
+                None => cand.endpoint_ip.clone(),
             };
 
             let cand_clone = cand.clone();
             let rep_clone = rep.clone();
             let st_cand = store.clone();
-            let hover_bg = if is_conn {
+            let hover_bg = if is_conn || is_top_good {
                 theme.ok.opacity(0.20)
             } else {
                 theme.soft
+            };
+            let stripe_color = if is_conn {
+                Some(if diff_vs_direct.is_some_and(|d| d > 0.0) {
+                    theme.danger
+                } else {
+                    theme.ok
+                })
+            } else if is_top_good {
+                Some(theme.ok)
+            } else {
+                None
             };
 
             let card = div()
@@ -548,25 +861,21 @@ pub fn render_gaming_view(
                 .py(px(10.0))
                 .relative()
                 .when(theme.is_slipstream(), |el| {
-                    el.child(super::slipstream::angled(
-                        theme.panel,
-                        is_conn.then_some(theme.accent),
-                        0.105,
-                    ))
+                    el.child(super::slipstream::angled(theme.panel, stripe_color, 0.105))
                 })
                 .when(!theme.is_slipstream(), |el| {
-                    el.bg(if is_conn {
+                    el.bg(if is_conn && !direct_wins {
                         theme.ok.opacity(0.14)
-                    } else if idx == 0 {
-                        theme.select.opacity(0.6)
+                    } else if is_top_good {
+                        theme.ok.opacity(0.12)
                     } else {
                         theme.panel
                     })
                     .border_1()
-                    .border_color(if is_conn {
+                    .border_color(if is_conn && diff_vs_direct.is_some_and(|d| d > 0.0) {
+                        theme.danger.opacity(0.45)
+                    } else if is_conn || is_top_good {
                         theme.ok.opacity(0.45)
-                    } else if idx == 0 {
-                        theme.accent.opacity(0.35)
                     } else {
                         theme.line.opacity(0.6)
                     })
@@ -588,8 +897,12 @@ pub fn render_gaming_view(
                 })
                 .when(theme.is_slipstream(), |el| {
                     el.child(
-                        super::slipstream::display(28.)
-                            .text_color(theme.accent)
+                        super::slipstream::display(26.)
+                            .text_color(if is_top_good || (is_conn && is_faster_than_direct) {
+                                theme.ok
+                            } else {
+                                theme.muted
+                            })
                             .child((idx + 1).to_string()),
                     )
                 })
@@ -599,7 +912,7 @@ pub fn render_gaming_view(
                             .w(px(26.0))
                             .h(px(24.0))
                             .rounded(theme.radius(8.0))
-                            .bg(if idx == 0 { theme.accent } else { theme.soft })
+                            .bg(if is_top_good { theme.ok } else { theme.soft })
                             .flex_none()
                             .flex()
                             .items_center()
@@ -607,7 +920,7 @@ pub fn render_gaming_view(
                             .font_family(FONT_MONO)
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(if idx == 0 {
+                            .text_color(if is_top_good {
                                 theme.on_accent
                             } else {
                                 theme.muted
@@ -627,17 +940,21 @@ pub fn render_gaming_view(
                             div()
                                 .text_size(px(14.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if is_conn { theme.ok } else { theme.ink })
+                                .text_color(if is_conn && !direct_wins {
+                                    theme.ok
+                                } else {
+                                    theme.ink
+                                })
                                 .truncate()
                                 .child(cand.location.clone()),
                         )
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(12.0))
+                                .text_size(px(11.5))
                                 .text_color(theme.muted)
                                 .truncate()
-                                .child(cand.endpoint_ip.clone()),
+                                .child(ip_load_sub),
                         ),
                 )
                 .child(
@@ -658,33 +975,30 @@ pub fn render_gaming_view(
                             col.child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(11.5))
-                                    .text_color(if is_conn {
-                                        theme.ok
-                                    } else if has_loss {
-                                        theme.warn
-                                    } else {
-                                        theme.muted
-                                    })
+                                    .text_size(px(11.0))
+                                    .text_color(sub_color)
                                     .child(sub_text),
                             )
                         }),
                 );
 
-            content = content.child(
-                div()
-                    .w_full()
-                    .child(if theme.is_slipstream() {
-                        card.into_any_element()
-                    } else {
-                        ExpressiveCard::with_radii(card, 15.0, 11.0, 9.0).into_any_element()
-                    })
+            let wrapped = div().w_full().child(if theme.is_slipstream() {
+                card.into_any_element()
+            } else {
+                ExpressiveCard::with_radii(card, 15.0, 11.0, 9.0).into_any_element()
+            });
+
+            content = content.child(if demo_mode {
+                wrapped.into_any_element()
+            } else {
+                wrapped
                     .with_animation(
                         ("gaming-cand-enter", idx),
                         entrance(190 + (idx.min(5) as u64) * 35),
                         |el, t| el.opacity(t).relative().top(px(6.0 * (1.0 - t))),
-                    ),
-            );
+                    )
+                    .into_any_element()
+            });
         }
     } else {
         // Calm guided empty state explaining seamless auto-detect

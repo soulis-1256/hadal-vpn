@@ -1,6 +1,6 @@
 [package]
 name = "hadal-gui"
-version = "0.5.5"
+version = "0.6.0"
 description = "Hadal VPN native GPUI tray popover"
 edition = "2024"
 license = "GPL-3.0-or-later"
@@ -15,12 +15,15 @@ path = "src/main.rs"
 
 [dependencies]
 hadal-core = { path = "../hadal-core" }
+hadal-update = { path = "../hadal-update" }
+tempfile = { workspace = true }
 gpui = { workspace = true }
 gpui-platform = { workspace = true, features = ["wayland", "x11"] }
 gpui-component = { workspace = true }
 gpui-tray = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+reqwest = { workspace = true }
 tokio = { workspace = true }
 dirs = { workspace = true }
 zbus = { workspace = true }

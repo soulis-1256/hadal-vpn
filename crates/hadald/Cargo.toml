@@ -1,11 +1,12 @@
 [package]
 name = "hadald"
-version = "0.5.5"
+version = "0.6.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
 hadal-core = { path = "../hadal-core" }
+hadal-update = { path = "../hadal-update" }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 clap = { workspace = true }

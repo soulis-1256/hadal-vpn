@@ -468,6 +468,7 @@ impl HadalAppView {
             route,
             Route::Settings | Route::SplitTunnel | Route::AddApp | Route::About
         );
+        let update_available = state.update_available();
 
         div()
             .w_full()
@@ -497,19 +498,37 @@ impl HadalAppView {
                         st_gaming.update(cx, |s, cx| s.open_route(Route::Gaming, cx));
                     },
                 ))
-                .child(icon_btn(
-                    theme,
-                    "top-settings-btn",
-                    "settings",
-                    34.0,
-                    16.0,
-                    if on_settings { theme.on_accent } else { theme.ink },
-                    Some(if on_settings { theme.accent } else { theme.panel }),
-                    theme.soft,
-                    move |_, _, cx| {
-                        st_settings.update(cx, |s, cx| s.open_route(Route::Settings, cx));
-                    },
-                ))
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(icon_btn(
+                            theme,
+                            "top-settings-btn",
+                            "settings",
+                            34.0,
+                            16.0,
+                            if on_settings { theme.on_accent } else { theme.ink },
+                            Some(if on_settings { theme.accent } else { theme.panel }),
+                            theme.soft,
+                            move |_, _, cx| {
+                                st_settings.update(cx, |s, cx| s.open_route(Route::Settings, cx));
+                            },
+                        ))
+                        .when(update_available && !on_settings, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top(px(2.0))
+                                    .right(px(2.0))
+                                    .size(px(8.0))
+                                    .rounded_full()
+                                    .bg(theme.accent)
+                                    .border_1()
+                                    .border_color(theme.surface),
+                            )
+                        }),
+                )
             })
             .child(icon_btn(
                 theme,

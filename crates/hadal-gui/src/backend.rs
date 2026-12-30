@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use hadal_core::auth::{AuthResponse, RemoteCodeResponse, UserMe};
 use hadal_core::{
-    app_statuses, daemon_socket_path, detect_and_scan_gaming_with_daemon, discover_desktop_apps,
-    ensure_user_slice_dir, launch_app_in_slice, load_settings, prepare_connect_target,
-    query_daemon_status, reconcile_split_slices, resolve_split_app_aliases, save_settings,
-    scan_gaming_with_daemon, send_request, AppSettings, Cluster, DaemonRequest, DaemonResponse,
-    DaemonStatus, DesktopAppEntry, GamingScanReport, HadalClient, HadalError, PersistedWgKey,
-    RegisterPublicKeyResponse, SplitAppStatus, SplitMode, UserLocation, WgKeyPair,
+    app_statuses, daemon_socket_path, detect_and_scan_gaming_with_daemon_control,
+    discover_desktop_apps, ensure_user_slice_dir, launch_app_in_slice, load_settings,
+    prepare_connect_target, query_daemon_status, reconcile_split_slices,
+    resolve_split_app_aliases, save_settings, scan_gaming_with_daemon_control, send_request,
+    AppSettings, Cluster, DaemonRequest, DaemonResponse, DaemonStatus, DesktopAppEntry,
+    GamingScanReport, HadalClient, HadalError, PersistedWgKey, RegisterPublicKeyResponse,
+    ScanControl, SplitAppStatus, SplitMode, UserLocation, WgKeyPair,
 };
 
 use crate::state::DaemonEnvelope;
@@ -192,6 +193,17 @@ pub trait DaemonBridge: Send + Sync {
         custom_host: Option<&'a str>,
         user_coords: Option<(f64, f64)>,
     ) -> BoxFuture<'a, Result<GamingScanReport, String>>;
+    fn scan_gaming_with_control<'a>(
+        &'a self,
+        clusters: &'a [Cluster],
+        game_id: &'a str,
+        region_id: &'a str,
+        custom_host: Option<&'a str>,
+        user_coords: Option<(f64, f64)>,
+        _control: ScanControl,
+    ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
+        self.scan_gaming(clusters, game_id, region_id, custom_host, user_coords)
+    }
     fn detect_and_scan_gaming<'a>(
         &'a self,
         clusters: &'a [Cluster],
@@ -200,6 +212,15 @@ pub trait DaemonBridge: Send + Sync {
     ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
         let _ = (clusters, game_id, user_coords);
         Box::pin(async { Err("Live game server auto-detection unavailable".into()) })
+    }
+    fn detect_and_scan_gaming_with_control<'a>(
+        &'a self,
+        clusters: &'a [Cluster],
+        game_id: &'a str,
+        user_coords: Option<(f64, f64)>,
+        _control: ScanControl,
+    ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
+        self.detect_and_scan_gaming(clusters, game_id, user_coords)
     }
 }
 
@@ -281,9 +302,28 @@ impl DaemonBridge for UnixDaemonBridge {
         custom_host: Option<&'a str>,
         user_coords: Option<(f64, f64)>,
     ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
+        self.scan_gaming_with_control(
+            clusters,
+            game_id,
+            region_id,
+            custom_host,
+            user_coords,
+            ScanControl::default(),
+        )
+    }
+
+    fn scan_gaming_with_control<'a>(
+        &'a self,
+        clusters: &'a [Cluster],
+        game_id: &'a str,
+        region_id: &'a str,
+        custom_host: Option<&'a str>,
+        user_coords: Option<(f64, f64)>,
+        control: ScanControl,
+    ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
         Box::pin(async move {
             let sock = self.socket_path();
-            scan_gaming_with_daemon(
+            scan_gaming_with_daemon_control(
                 &sock,
                 clusters,
                 game_id,
@@ -291,6 +331,7 @@ impl DaemonBridge for UnixDaemonBridge {
                 custom_host,
                 user_coords,
                 Some(self.client.as_ref()),
+                control,
             )
             .await
             .map_err(|e| e.to_string())
@@ -303,14 +344,30 @@ impl DaemonBridge for UnixDaemonBridge {
         game_id: &'a str,
         user_coords: Option<(f64, f64)>,
     ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
+        self.detect_and_scan_gaming_with_control(
+            clusters,
+            game_id,
+            user_coords,
+            ScanControl::default(),
+        )
+    }
+
+    fn detect_and_scan_gaming_with_control<'a>(
+        &'a self,
+        clusters: &'a [Cluster],
+        game_id: &'a str,
+        user_coords: Option<(f64, f64)>,
+        control: ScanControl,
+    ) -> BoxFuture<'a, Result<GamingScanReport, String>> {
         Box::pin(async move {
             let sock = self.socket_path();
-            detect_and_scan_gaming_with_daemon(
+            detect_and_scan_gaming_with_daemon_control(
                 &sock,
                 clusters,
                 game_id,
                 user_coords,
                 Some(self.client.as_ref()),
+                control,
             )
             .await
             .map_err(|e| e.to_string())

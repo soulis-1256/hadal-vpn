@@ -15,6 +15,7 @@ Authoritative reference for Hadal VPN's runtime paths, IPC protocol, network con
 | `~/.config/hadal-vpn/settings.json` | user | Persisted `AppSettings` (theme, killswitch, MTU, split tunnel, gaming prefs) |
 | `~/.config/hadal-vpn/session.json` | user `0600` | Surfshark JWT access & renew tokens |
 | `~/.config/hadal-vpn/wg_key.json` | user `0600` | Persistent WireGuard keypair + Surfshark registration metadata |
+| `~/.config/hadal-vpn/pending_update_reconnect.json` | user | Short-lived (≤ 180s) pre-update VPN reconnect marker consumed on post-update restart |
 | `~/.cache/dms/dms-colors.json` | user | Optional Dux Shell / Matugen live palette input (`$XDG_CACHE_HOME/dms/dms-colors.json`) |
 | `/usr/share/applications/hadal-vpn.desktop` | `root:root 0644` | Desktop launcher (`Exec=hadal-gui`, `StartupWMClass=hadal-gui`, `Icon=hadal-vpn`) |
 | `/usr/share/icons/hicolor/{scalable,128x128}/apps/hadal-vpn.{svg,png}` | `root:root 0644` | Standard freedesktop launcher & taskbar icons |
@@ -35,6 +36,9 @@ Authoritative reference for Hadal VPN's runtime paths, IPC protocol, network con
 | `--dns-mode` | `HADALD_DNS_MODE` | `auto` (`auto` \| `resolved` \| `resolv-conf`) |
 | `--resolv-conf` | `HADALD_RESOLV_CONF` | `/etc/resolv.conf` |
 | `--group` | `HADALD_GROUP` | `network` |
+
+Subcommands:
+- `hadald apply-update --archive <path> --tag <vX.Y.Z> --sha256 <hex> --bin-dir <dir> [--no-restart]` — root-only self-update applier invoked via `pkexec` for `/usr/local/bin` installs; re-verifies SHA-256 and x86-64 ELF binaries, preserves `.previous` backups, rolls back on error, and schedules `systemctl restart --no-block hadald.service`.
 
 ---
 
@@ -66,6 +70,7 @@ Authoritative reference for Hadal VPN's runtime paths, IPC protocol, network con
 | `prepare_endpoint` | Resolve cluster domain and optionally probe WAN PMTU over `CONTROL_FWMARK` | `prepared` |
 | `probe_wan_gaming` | Resolve game target IP, measure direct baseline RTT, probe WAN PMTU & candidate endpoints over `CONTROL_FWMARK` | `wan_gaming_probed` |
 | `verify_gaming_tunnels` | Benchmark candidate WG endpoints through active tunnel and/or ephemeral `hadal-probe` | `gaming_tunnels_verified` |
+| `cancel_gaming_scan` | Abort any in-flight `verify_gaming_tunnels` probe loop immediately and tear down `hadal-probe` | `ok` |
 | `detect_game_server` | Inspect running PIDs matching `aliases` via `SOCK_DIAG` + `nf_conntrack` for active match server | `game_server_detected` |
 | `shutdown` | Clean daemon shutdown (preserves `killswitch.json` if enabled) | `ok` |
 
@@ -162,7 +167,7 @@ Evaluated lowest priority number first:
 
 - **User slices:** `app-hadal_bypass.slice`, `app-hadal_vpn.slice`, `app-hadal_default.slice` under the user's systemd `app.slice`.
 - **Tracked leaf:** `tracked` (processes moved by `hadald` live in `<slice>/tracked` to separate daemon-managed PIDs from systemd `.scope` units).
-- **Modes (`SplitMode`):** `bypass`, `only_vpn`, `off`. Bypass and VPN-only app lists are stored independently in `settings.json`.
+- **Modes (`SplitMode`):** `off` (default on fresh installs), `bypass`, `only_vpn`. Bypass and VPN-only app lists start empty and are stored independently in `settings.json`.
 - **Process matching:** Desktop entry discovery extracts binary names, `StartupWMClass`, and Flatpak app IDs; `hadald` matches `PROC_EVENT_FORK`/`EXEC` events against resolved aliases and maintains descendant trees.
 
 ---
@@ -184,8 +189,9 @@ Evaluated lowest priority number first:
 
 - **Built-in game registry (9 profiles):** Fortnite, Apex Legends, PUBG, Dead by Daylight, FFXIV, World of Tanks, Counter-Strike 2, Rocket League, Overwatch 2 — each carrying native + Wine/Proton process aliases and verified regional probes.
 - **Discovery limits:**
-  - `MAX_PROBED_IPS_PER_CLUSTER = 24` (via parallel ECS-sharded Cloudflare/Google DoH)
+  - `CANDIDATE_CLUSTER_LIMIT = 20` (geographic corridor pool)
+  - `MAX_PROBED_IPS_PER_CLUSTER = 24` (via globally balanced parallel ECS-sharded Cloudflare/Google DoH)
   - `MAX_PROBE_WORKERS = 16`
   - `MAX_CONCURRENT_WAN_PROBES = 24`
-- **Filtering & scoring:** Excludes `static` and `virtual` clusters; ranks candidates by verified end-to-end RTT with penalties for packet loss and jitter (`mdev`), preferring distinct `/16` hosting subnets in Pass 1 before Pass 2 steady-state finalist verification.
-- **GUI cache key:** Normalized `(game_id.to_ascii_lowercase(), Option<manual_host>)`; switching game or editing/toggling manual host invalidates cached **Connect Best** back to **Scan & Connect**.
+- **Filtering, fallback & scoring:** Excludes `static` and `virtual` clusters; resolves `favorite_game_region = "auto"` to the nearest global region via player coordinates (`ipwho.is` fallback for large-country suburbs); fast-fails ICMP-blocked live match servers after 1 probe tunnel and reuses Stage-1 WAN probes on datacenter fallback; ranks candidates by verified end-to-end RTT with penalties for packet loss and jitter (`mdev`), preferring distinct `/16` hosting subnets in Pass 1 before Pass 2 steady-state finalist verification.
+- **Direct-wins & GUI cache key:** `GamingScanReport::direct_beats_best_vpn()` prevents `Scan & Connect` and `hadal-cli gaming --connect` from connecting when every tested VPN route is slower than Direct. Normalized `(game_id.to_ascii_lowercase(), Option<manual_host>)` invalidates cached **Connect Best** back to **Scan & Connect** on game/manual-host changes.

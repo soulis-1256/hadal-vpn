@@ -1,45 +1,81 @@
+# Releases run on refs/heads/main (triggered automatically when pushing a tagged commit via
+# `git push --atomic origin main vX.Y.Z`, or manually via workflow_dispatch on main) so
+# GitHub Actions caches for Rust release deps persist across every release tag instead of
+# rebuilding from a cold cache per tag.
+
 name: CI & Release
 
 on:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   pull_request:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to publish (leave empty to build/test only)"
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: ${{ github.workflow }}-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   build-and-test:
+    name: Build, Test & Package (Linux x86_64)
     runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.meta.outputs.publish }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          fetch-tags: true
 
       - name: Determine release version & tag
         id: meta
         run: |
           ver="$(grep -m1 '^version' crates/hadald/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tag="${{ github.event.inputs.tag }}"
+            if [[ -n "$tag" ]]; then
+              echo "tag=$tag" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif [[ "${{ github.event_name }}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            head_tag="$(git tag --points-at HEAD --list 'v*' | sort -V | tail -n 1 || true)"
+            if [[ -n "$head_tag" ]]; then
+              echo "tag=$head_tag" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install Linux build & runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             build-essential lld pkg-config \
             libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libxkbcommon-x11-dev \
@@ -54,54 +90,70 @@ jobs:
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: hadal-linux
 
       - name: Run unit, clippy & nftables validation tests (release profile to share cache with release build)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
-          cargo test --release -p hadal-core -p hadal-cli -p hadal-gui
-          cargo test --release -p hadald --lib --test daemon_tests
+          cargo test --release --locked --workspace --exclude hadald
+          cargo test --release --locked -p hadald --lib --test daemon_tests
           cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run kernel netns E2E tests (when runner kernel supports WireGuard + cgroup2)
         run: |
           if sudo modprobe wireguard 2>/dev/null && grep -q cgroup2 /proc/filesystems; then
-            cargo test --release -p hadald --test netns_e2e -- --nocapture || echo "::warning::netns_e2e failed under hosted runner environment"
+            cargo test --release --locked -p hadald --test netns_e2e -- --nocapture || echo "::warning::netns_e2e failed under hosted runner environment"
           else
             echo "Skipping netns_e2e: runner kernel lacks wireguard module or cgroup2"
           fi
 
       - name: Build release binaries
-        run: cargo build --release
+        run: cargo build --release --locked
 
-      - name: Check whether release should be published
-        id: rel_gate
+      - name: Verify binary --version outputs match release tag
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          EXPECTED="${TAG#v}"
+          [[ "$(target/release/hadald --version)" == "hadald $EXPECTED" ]] || {
+            echo "::error::hadald version mismatch: $(target/release/hadald --version)"
+            exit 1
+          }
+          [[ "$(target/release/hadal-cli --version)" == "hadal-cli $EXPECTED" ]] || {
+            echo "::error::hadal-cli version mismatch: $(target/release/hadal-cli --version)"
+            exit 1
+          }
+          [[ "$(target/release/hadal-gui --version)" == "hadal-gui $EXPECTED" ]] || {
+            echo "::error::hadal-gui version mismatch: $(target/release/hadal-gui --version)"
+            exit 1
+          }
 
       - name: Install nFPM packager
-        if: steps.rel_gate.outputs.publish == 'true'
+        if: steps.meta.outputs.publish == 'true'
         run: |
           NFPM_VER="2.49.0"
           curl -fsSL -o /tmp/nfpm.deb "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/nfpm_${NFPM_VER}_amd64.deb"
           sudo dpkg -i /tmp/nfpm.deb
 
       - name: Package release artifacts (.tar.gz, .deb, .rpm, .pkg.tar.zst)
-        if: steps.rel_gate.outputs.publish == 'true'
+        if: steps.meta.outputs.publish == 'true'
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          set -euo pipefail
           rm -rf dist-release packaging/build
           mkdir -p dist-release packaging/build
+
+          strip target/release/hadald target/release/hadal-cli target/release/hadal-gui || true
 
           sed 's|/usr/local/bin/hadald|/usr/bin/hadald|g' contrib/hadald.service > packaging/build/hadald.service
           sed 's|/usr/local/bin/hadal-gui|/usr/bin/hadal-gui|g' contrib/hadal-gui.service > packaging/build/hadal-gui.service
 
-          # Generic tarball (compatible with scripts/install.sh --from-release)
+          # Generic tarball (used by scripts/install.sh --from-release and in-app self-updater)
           stage="dist-release/hadal-vpn-${TAG}-linux-x86_64"
           mkdir -p "$stage/bin" "$stage/contrib" "$stage/scripts"
           install -Dm755 target/release/hadald "$stage/bin/hadald"
@@ -132,22 +184,149 @@ jobs:
           ls -lh dist-release
 
       - name: Upload build artifacts
-        if: steps.rel_gate.outputs.publish == 'true'
+        if: steps.meta.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: hadal-vpn-linux-x86_64
           path: dist-release
           retention-days: 7
 
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-and-test]
+    if: needs.build-and-test.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hadal-vpn-linux-x86_64
+          path: dist-release
       - name: Publish GitHub Release
-        if: steps.rel_gate.outputs.publish == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          target_commitish: ${{ startsWith(github.ref, 'refs/tags/') && '' || github.sha }}
-          name: Hadal VPN ${{ steps.meta.outputs.tag }}
+          tag_name: ${{ needs.build-and-test.outputs.tag }}
+          name: Hadal VPN ${{ needs.build-and-test.outputs.tag }}
           generate_release_notes: true
           make_latest: true
           overwrite_files: true
           fail_on_unmatched_files: true
           files: dist-release/*
+
+  update-screenshots:
+    name: Update README Screenshots (Headless Wayland)
+    needs: [build-and-test]
+    if: needs.build-and-test.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: hadal-vpn-linux-x86_64
+          path: dist-release
+      - name: Install headless Wayland & Lavapipe dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            sway \
+            swaybg \
+            grim \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            vulkan-tools \
+            ffmpeg \
+            fonts-dejavu-core \
+            libwayland-client0 \
+            libxcb1 \
+            libxcb-xkb1 \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libfontconfig1 \
+            libfreetype6 \
+            libdbus-1-3
+      - name: Capture refreshed README screenshots headlessly
+        env:
+          TAG: ${{ needs.build-and-test.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hadal-bin
+          tar -xzf "dist-release/hadal-vpn-${TAG}-linux-x86_64.tar.gz" -C /tmp/hadal-bin
+          BIN_PATH="/tmp/hadal-bin/hadal-vpn-${TAG}-linux-x86_64/bin/hadal-gui"
+          chmod +x "$BIN_PATH"
+          bash scripts/capture-screenshots.sh \
+            --backend headless \
+            --screenshots \
+            --bin "$BIN_PATH" \
+            --out-dir assets
+      - name: Upload screenshot artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: readme-screenshots
+          path: |
+            assets/hadal-slipstream.png
+            assets/hadal-material.png
+            assets/hadal-personalization.png
+      - name: Commit updated screenshots to main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build-and-test.outputs.tag }}
+        run: |
+          set -euo pipefail
+          LATEST_TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1 || true)"
+          if [[ -n "$LATEST_TAG" && "$TAG" != "$LATEST_TAG" ]]; then
+            echo "Skipping commit to main because ${TAG} is not the latest release tag (${LATEST_TAG})."
+            exit 0
+          fi
+          CHANGED=()
+          for f in assets/hadal-slipstream.png assets/hadal-material.png assets/hadal-personalization.png; do
+            if ! git diff --quiet -- "$f"; then
+              CHANGED+=("$f")
+            fi
+          done
+          if [[ ${#CHANGED[@]} -eq 0 ]]; then
+            echo "All README screenshots are already up to date."
+            exit 0
+          fi
+          MSG="chore(docs): refresh README screenshots for ${TAG} [skip ci]"
+          HEAD_OID="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          PAYLOAD="$(mktemp)"
+          trap 'rm -f "$PAYLOAD"' EXIT
+          python3 - "$PAYLOAD" "$GITHUB_REPOSITORY" "main" "$HEAD_OID" "$MSG" "${CHANGED[@]}" <<'PY'
+          import base64, json, pathlib, sys
+          payload_path, repo, branch, head_oid, msg = sys.argv[1:6]
+          files = sys.argv[6:]
+          query = """
+          mutation($input: CreateCommitOnBranchInput!) {
+            createCommitOnBranch(input: $input) {
+              commit { oid url }
+            }
+          }
+          """
+          body = {
+              "query": query,
+              "variables": {
+                  "input": {
+                      "branch": {
+                          "repositoryNameWithOwner": repo,
+                          "branchName": branch,
+                      },
+                      "message": {"headline": msg},
+                      "fileChanges": {
+                          "additions": [
+                              {
+                                  "path": f,
+                                  "contents": base64.b64encode(pathlib.Path(f).read_bytes()).decode("ascii"),
+                              }
+                              for f in files
+                          ]
+                      },
+                      "expectedHeadOid": head_oid,
+                  }
+              },
+          }
+          pathlib.Path(payload_path).write_text(json.dumps(body), encoding="utf-8")
+          PY
+          gh api graphql --input "$PAYLOAD" >/dev/null

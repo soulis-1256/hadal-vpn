@@ -49,7 +49,19 @@ impl HyprlandTransport for SystemHyprlandTransport {
     }
 
     fn eval_lua(&self, lua: &str) {
-        let _ = Command::new("hyprctl").args(["eval", lua]).output();
+        let lua_ok = Command::new("hyprctl")
+            .args(["eval", lua])
+            .output()
+            .is_ok_and(|out| {
+                if !out.status.success() {
+                    return false;
+                }
+                let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                !text.contains("unknown request") && !text.contains("invalid")
+            });
+        if !lua_ok && let Some(batch) = legacy_batch_fallback_for_lua(lua) {
+            let _ = Command::new("hyprctl").args(["--batch", &batch]).output();
+        }
     }
 
     fn current_pid(&self) -> u32 {
@@ -160,6 +172,69 @@ pub fn build_popover_rule_lua(initial_pos: Option<(i32, i32)>) -> String {
         end \
         hl.window_rule(rule)"
     )
+}
+
+/// Fallback `hyprctl --batch` command sequence for older Hyprland releases (< 0.55) that do not
+/// support `hyprctl eval` Lua scripting.
+pub fn build_legacy_popover_rules_batch(initial_pos: Option<(i32, i32)>) -> String {
+    let cls = "^(hadal-gui|Hadal-gui|com\\.hadalvpn\\.app)$";
+    let mut cmds = vec![
+        format!("keyword windowrulev2 float,class:{cls}"),
+        format!("keyword windowrulev2 pin,class:{cls}"),
+        format!("keyword windowrulev2 noborder,class:{cls}"),
+        format!("keyword windowrulev2 rounding 0,class:{cls}"),
+        format!("keyword windowrulev2 noshadow,class:{cls}"),
+        format!("keyword windowrulev2 noblur,class:{cls}"),
+        format!("keyword windowrulev2 size {POPOVER_W} {POPOVER_H},class:{cls}"),
+        format!("keyword windowrulev2 minsize {POPOVER_W} {POPOVER_H},class:{cls}"),
+        format!("keyword windowrulev2 maxsize {POPOVER_W} {POPOVER_H},class:{cls}"),
+    ];
+    if let Some((x, y)) = initial_pos {
+        cmds.push(format!("keyword windowrulev2 move {x} {y},class:{cls}"));
+    }
+    cmds.join(" ; ")
+}
+
+fn legacy_batch_fallback_for_lua(lua: &str) -> Option<String> {
+    if lua.contains("hl.window_rule") {
+        let pos = lua
+            .split("move = \"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .and_then(|coords| {
+                let mut it = coords.split_whitespace();
+                Some((it.next()?.parse::<i32>().ok()?, it.next()?.parse::<i32>().ok()?))
+            });
+        return Some(build_legacy_popover_rules_batch(pos));
+    }
+    if let Some(addr_part) = lua.split("address:").nth(1)
+        && let Some(addr) = addr_part.split('"').next()
+        && lua.contains("hl.dsp.window.move")
+    {
+        let coords = lua
+            .split("hl.dsp.window.move({ x = ")
+            .nth(1)
+            .and_then(|s| {
+                let x = s.split(',').next()?.trim().parse::<i32>().ok()?;
+                let y = s
+                    .split("y = ")
+                    .nth(1)?
+                    .split(',')
+                    .next()?
+                    .trim()
+                    .parse::<i32>()
+                    .ok()?;
+                Some((x, y))
+            });
+        if let Some((x, y)) = coords {
+            return Some(format!(
+                "dispatch resizewindowpixel exact {POPOVER_W} {POPOVER_H},address:{addr} ; \
+                 dispatch movewindowpixel exact {x} {y},address:{addr} ; \
+                 dispatch focuswindow address:{addr}"
+            ));
+        }
+    }
+    None
 }
 
 fn build_reapply_window_lua(address: &str) -> String {
@@ -688,5 +763,21 @@ mod tests {
         assert_eq!(evals.len(), 1);
         assert!(evals[0].contains(&format!("x = {}, y = {}", placed.pos.0, placed.pos.1)));
         assert!(!evals[0].contains("+hadalreapply"));
+    }
+
+    #[test]
+    fn legacy_batch_fallback_handles_rules_and_window_snap() {
+        let lua_rule = build_popover_rule_lua(Some((1200, 820)));
+        let batch = legacy_batch_fallback_for_lua(&lua_rule).expect("legacy rule batch");
+        assert!(batch.contains("keyword windowrulev2 float,class:"));
+        assert!(batch.contains(&format!("size {POPOVER_W} {POPOVER_H}")));
+        assert!(batch.contains("move 1200 820"));
+
+        let snap_lua = r#"
+            hl.dispatch(hl.dsp.window.move({ x = 1200, y = 820, window = "address:0xabc" }))
+        "#;
+        let snap_batch = legacy_batch_fallback_for_lua(snap_lua).expect("legacy snap batch");
+        assert!(snap_batch.contains("dispatch movewindowpixel exact 1200 820,address:0xabc"));
+        assert!(snap_batch.contains("dispatch focuswindow address:0xabc"));
     }
 }
