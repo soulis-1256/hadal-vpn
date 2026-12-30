@@ -27,18 +27,16 @@
 
 ---
 
-## Skins & Personalization
+## Skins
 
-**Slipstream** (shown above) is the default skin, combining chamfered geometry, condensed typography, and a vertical navigation rail in Hadal's blue and yellow palette. You can switch anytime in **Settings → Appearance → Skin** to **Material Expressive**:
+**Slipstream** (above) is the default skin. Switch anytime in **Settings → Appearance → Skin** to **Material Expressive**:
 
 ![Hadal VPN (Material Expressive) — Home, Gaming Boost, and Split Tunneling](assets/hadal-material.png)
 
-### Personalization
-
-Material Expressive supports both dark and light modes, and both skins can follow your desktop colors live via **Dux / Matugen** sync:
+Material Expressive supports both dark and light modes, and both skins follow your desktop colors live when **Dux / Matugen** is present:
 
 <p align="center">
-  <img src="assets/hadal-personalization.png" width="66%" alt="Hadal VPN Personalization — Material Light Settings and Dux Matugen-synced Slipstream Home" />
+  <img src="assets/hadal-personalization.png" width="66%" alt="Hadal VPN — Material Light Settings and Dux Matugen-synced Slipstream Home" />
 </p>
 
 ---
@@ -66,6 +64,8 @@ sudo usermod -aG network "$USER"
 systemctl --user enable --now hadal-gui.service
 ```
 
+On Hyprland, floating and tray-snapping rules are applied automatically at startup (or include [contrib/hyprland-hadal.lua](contrib/hyprland-hadal.lua) directly in your config).
+
 ### Build from Source
 
 Requires Rust (`cargo`, `rustc`), `lld`, `nftables`, `iputils`, and standard desktop graphics headers:
@@ -91,31 +91,7 @@ For local development against a running `hadald`:
 
 ---
 
-## Quick Usage
-
-### Desktop App
-
-Launch **Hadal VPN** from your app launcher or click the system tray icon (`Esc` or `-` minimizes back to the tray).
-
-Choose a skin from **Settings → Appearance → Skin**. **Slipstream** is the default skin and always uses a dark palette (blue and yellow when sync is off). When `~/.cache/dms/dms-colors.json` is present, **Dux Matugen** follows your desktop colors live in both skins and controls Material Expressive's light/dark mode.
-
-In **Gaming Boost**, press **Scan** or **Scan & Connect** while in a match to watch live detection and relay progress (with **Cancel Scan** available at any moment). Results compare **Direct (No VPN)** as a neutral baseline against the best VPN route — highlighted in yellow/teal when VPN improves latency or pink/red when Direct is faster. When Direct beats every VPN relay, **Scan & Connect** stops without connecting and lets you disconnect (if currently on VPN) or pick any relay manually below.
-
-Check **Settings → Updates** for manual update checks and the automatic startup/daily check toggle. An indicator dot appears on Settings whenever a newer release is available on GitHub.
-
-Both skins show live ping beside the IP on Home. Hadal probes `1.1.1.1` about once a second using the active VPN interface when connected and the normal route when disconnected. The reading disappears while locked or when a probe fails.
-
-**Connect** uses the displayed server, even while locked. The separate **Killswitch** control shares the **Killswitch + DNS Lock** setting. Hadal asks for confirmation before turning the lock on or off, including when you unlock from the tray. When enabled, **Disconnect** keeps non-VPN traffic blocked.
-
-Expand a country to choose a city. Both skins remember the same open countries. Search automatically expands matches. Slipstream shows the city count and lowest load for each country. A fresh **Boost** scan ranks the matching servers for your game. A `~` marks an estimate. Use **Connect Best** in Boost for game-only routing.
-
-Scrollable lists show a draggable scrollbar. Middle-click and move up or down to scroll automatically. Move farther to scroll faster. Click again or press Esc to stop. You can also hold the middle button as you move and release it to stop.
-
-In **Split Tunneling**, the app list scrolls independently of the policy controls and **Add Application**. Changing the mode requires confirmation. Cancel or press Esc to keep the current mode.
-
-On Hyprland, the app applies floating, fixed-size and tray-snapping rules at startup. You can also include [contrib/hyprland-hadal.lua](contrib/hyprland-hadal.lua) directly in your config.
-
-### CLI
+## CLI
 
 ```bash
 # Sign in with a 6-character Surfshark Quick Pair code
